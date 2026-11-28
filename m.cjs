@@ -125,7 +125,7 @@ function main() {
     // the bound's and the search's arrays come after the cut, so they share the same room (fewer pages touched).
     shared = a;
     take(H.TAB, tabSize);
-    for (const s of [H.IH, H.IST, H.ILN, H.ILI]) take(s, (tabSize >> 1) + 2);
+    take(H.ILI, (tabSize >> 1) + 2);
     const cutEnd = a;
     a = shared;
     for (const s of [H.CA, H.CB, H.PB]) take(s, capL + 2);

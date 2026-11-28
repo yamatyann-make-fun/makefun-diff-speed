@@ -49,8 +49,8 @@ const canonU = {
 
 // ---------------------------------------------------------------- cut: lines of buf[s, e) (nOld >= 0: the new text)
 // Returns 1, 0 for a non-canonical escape, -1 when the line or id capacity is reached. A table slot holds
-// (gen << 21) | (id + 1), and only a slot stamped with this case's gen (header GEN) is in use, so the table needs no
-// clearing between cases.
+// (the hash's top 11 bits << 21) | (id + 1), 0 when empty (the table is cleared for each case); an id keeps only its
+// first line (ILI), whose bytes every later line with that hash is compared with in full.
 //
 // The new text (nOld >= 0) is first compared, sixteen bytes at a time, with the old text from the old line after the
 // one its previous line matched: the texts are mostly the same, so most of its lines are taken from there in runs,
@@ -65,16 +65,16 @@ const K1 = 0x9e3779b97f4a7c15n;
 const K2 = 0xc2b2ae3d27d4eb4fn;
 const cut = {
   name: 'cut', export: true, params: ['s', 'e', 'nOld'],
-  locals: ['ls', 'lastBare', 'lid', 'oldBare', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
-    'p', 'isBare', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'lstart', 'k', 'gen', 't', 'lim', 'q', 'delta',
+  locals: ['ls', 'lastBare', 'lid', 'oldBare', 'tab', 'msk', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
+    'p', 'isBare', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'lstart', 'k', 'k2', 'e2', 't', 'lim', 'q', 'delta',
     'oldEnd', 'mk'],
   locals64: ['h', 'x'],
   locals128: ['bsv'],
   result: true,
   body: [
     ...loadHdr([['ls', H.LS], ['lid', H.ID], ['oldBare', H.OLDB], ['tab', H.TAB], ['msk', H.MASK],
-      ['ih', H.IH], ['ist', H.IST], ['iln', H.ILN], ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
-      ['nl', H.NLINES], ['ni', H.NIDS], ['gen', H.GEN]]),
+      ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
+      ['nl', H.NLINES], ['ni', H.NIDS]]),
     set('bsv', ['splat8', 0x5c]),
     set('pq', ['?', ['>', 'nOld', 0], 0, -1]),
     set('oldEnd', ['?', ['>', 'nOld', 0], hdr(H.OLDE), 0]),
@@ -171,10 +171,15 @@ const cut = {
       set('id', -1),
       ['loop', [
         set('t', ld('tab', 'slot')),
-        ['if', ['!=', ['>>>', 't', 21], 'gen'], [['break']]],
+        ['if', ['==', 't', 0], [['break']]],
         set('c', ['-', ['&', 't', 0x1fffff], 1]),
-        ['if', ['&&', ['==', ld('ih', 'c'), 'hh'], ['==', ld('iln', 'c'), 'len']], [
-          set('o', ld('ist', 'c')),
+        // The id's first line: where it starts and ends (the line before this one ends where this one starts; the old
+        // text's last line ends at the old text's end).
+        set('k2', ld('ili', 'c')),
+        set('o', ld('ls', 'k2')),
+        set('e2', ['?', ['&&', ['>', 'nOld', 0], ['==', 'k2', ['-', 'nOld', 1]]], 'oldEnd',
+          ['?', ['<', ['+', 'k2', 1], 'nl'], ld('ls', ['+', 'k2', 1]), 'lstart']]),
+        ['if', ['&&', ['==', ['>>>', 't', 21], ['>>>', 'hh', 21]], ['==', ['-', 'e2', 'o'], 'len']], [
           set('i', 0),
           ['while', ['&&', ['<=', ['+', 'i', 8], 'len'], ['==64', ['load64', ['+', 'o', 'i']], ['load64', ['+', 'lstart', 'i']]]], [inc('i', 8)]],
           ['if', ['>', ['+', 'i', 8], 'len'], [
@@ -188,13 +193,10 @@ const cut = {
         ['if', ['>=', 'ni', 'capi'], [['return', -1]]],
         set('id', 'ni'),
         inc('ni'),
-        st('ih', 'id', 'hh'),
-        st('ist', 'id', 'lstart'),
-        st('iln', 'id', 'len'),
-        st('ili', 'id', ['?', ['<', 'nOld', 0], 'nl', -1]),
-        st('tab', 'slot', ['|', ['<<', 'gen', 21], ['+', 'id', 1]]),
+        st('ili', 'id', 'nl'),
+        st('tab', 'slot', ['|', ['<<', ['>>>', 'hh', 21], 21], ['+', 'id', 1]]),
       ], [
-        ['if', ['&&', ['>=', 'pq', 0], ['>=', ld('ili', 'id'), 0]], [set('pq', ['+', ld('ili', 'id'), 1])]],
+        ['if', ['&&', ['>=', 'pq', 0], ['<', ld('ili', 'id'), 'nOld']], [set('pq', ['+', ld('ili', 'id'), 1])]],
       ]],
       st('ls', 'nl', 'lstart'),
       st('lid', 'nl', 'id'),
