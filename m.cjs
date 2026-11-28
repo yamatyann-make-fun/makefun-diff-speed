@@ -26,8 +26,10 @@ function main() {
   // about one case's bytes are ever resident), one answer's output, then the work arrays. Pages are only made
   // resident when first touched, so each region is sized for the worst case and costs only what it uses.
   const IN = 4096;
+  // The answers go after the window's bytes; their room ends at WORK (a patch that might not fit there takes the
+  // string mode). The memory is kept small: V8 counts it as external memory, and a large one sets off collections.
   const OUT = align(IN + size + CHUNK + 16);
-  const WORK = align(OUT + 4 * size + 65536);
+  const WORK = align(OUT + Math.min(size, 6 << 20) + 65536);
   const mem = new WebAssembly.Memory({ initial: Math.ceil(WORK / PAGE) + 1 });
   const kernels = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(B, 'base64')), { e: { m: mem } }).exports;
   let i32 = new Int32Array(mem.buffer, 0, 1024);
@@ -74,7 +76,7 @@ function main() {
   };
 
   let capL = 0;
-  let trCap = 1 << 21;
+  let trCap = 1 << 20;
   let tabSize = 0;
   const layout = (lines) => {
     // Room for a power of two lines, so that cases of about one size share one layout (and its pages).
@@ -85,7 +87,7 @@ function main() {
     tabSize = 1 << 12;
     while (tabSize < capL) tabSize *= 2;
     let a = WORK;
-    const perLine = 4 + 4 + 3 + 10 + 3 + 3 + 4 + 2 + 8;
+    const perLine = 4 + 3 + 3 + 4 + 13 + 1; // the lines, steps, script and changes, the shared room, slack
     const top = a + 4 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536;
     if (top > mem.buffer.byteLength) mem.grow(Math.ceil((top - mem.buffer.byteLength) / PAGE));
     i32 = new Int32Array(mem.buffer, 0, 1024);
@@ -213,16 +215,19 @@ function main() {
         }
       }
       const nseg = kernels.back(D);
-      op = kernels.patch(n, m, nseg, op);
+      const end = kernels.patch(n, m, nseg, op, WORK - op);
+      if (end < 0) ok = false;
+      else op = end;
       break;
     }
+    let answer = null;
     if (!ok) {
       const { diffPatchString } = require('./d.cjs');
-      const answer = JSON.stringify(diffPatchString(JSON.parse(buf.toString('utf8', c.p, c.after))));
-      op += Buffer.from(mem.buffer).write(answer, op);
+      answer = JSON.stringify(diffPatchString(JSON.parse(buf.toString('utf8', c.p, c.after))));
     }
     any = true;
     fs.writeSync(ofd, Buffer.from(mem.buffer), op0, op - op0);
+    if (answer !== null) fs.writeSync(ofd, answer);
     p = parse(caseEnd, (q) => {
       q = edge(skipWs(q));
       if (buf[q] === 0x2c) q = edge(skipWs(q + 1));

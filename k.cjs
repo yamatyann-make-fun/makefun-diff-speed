@@ -542,11 +542,13 @@ const putStr = (p, s) => {
   out.push(inc(p, s.length));
   return out;
 };
-// Lines are absolute: old line o at o, new line q at n + q. Returns the output position after the closing quote.
+// Lines are absolute: old line o at o, new line q at n + q. Returns the output position after the closing quote, or
+// -1 when the patch might not fit in the lim bytes from p (each line is written at most once, so the texts' bytes,
+// six more per line and 64 per hunk bound it).
 const patch = {
-  name: 'patch', export: true, params: ['n', 'm', 'nseg', 'p'],
+  name: 'patch', export: true, params: ['n', 'm', 'nseg', 'p', 'lim'],
   locals: ['seg', 'ch', 'nch', 'o', 'q', 'del', 'ins', 'i', 'so', 'sp', 'hunks', 'c', 'f', 'l', 'oldStart',
-    'newStart', 'after', 'oldEnd', 'newEnd', 'a', 'co', 'cp', 'r', 'prevEnd'],
+    'newStart', 'after', 'oldEnd', 'newEnd', 'a', 'co', 'cp', 'r', 'prevEnd', 'bound'],
   result: true,
   body: [
     ...loadHdr([['seg', H.SEG], ['ch', H.CH]]),
@@ -575,6 +577,10 @@ const patch = {
       ['if', ['||', ['==', 'i', 0], ['>', ['-', ld('ch', 'c'), 'prevEnd'], 6]], [inc('hunks')]],
       set('prevEnd', ['+', ld('ch', 'c'), ld('ch', ['+', 'c', 2])]),
     ]],
+    set('bound', ['+', ['*', ['+', 'hunks', 2], 64], ['*', ['+', 'n', 'm'], 6]]),
+    ['if', ['>', 'n', 0], [set('bound', ['+', 'bound', ['-', ld(hdr(H.LE), ['-', 'n', 1]), ld(hdr(H.LS), 0)]])]],
+    ['if', ['>', 'm', 0], [set('bound', ['+', 'bound', ['-', ld(hdr(H.LE), ['-', ['+', 'n', 'm'], 1]), ld(hdr(H.LS), 'n')]])]],
+    ['if', ['>', 'bound', 'lim'], [['return', -1]]],
     ['store8', 'p', 0x22],
     inc('p'),
     ...putStr('p', 'makefun-diff/1 old='),
