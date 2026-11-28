@@ -16,11 +16,17 @@
 // unsigned), ['call', f, ...args], ['tee', x, e], ['?', c, a, b] (select: both evaluated), ['&&', a, b], ['||', a, b]
 // (short-circuit, 0 or the right side), ['!', e] (eqz), ['memsize'], ['memgrow', pages], and the binary operators
 // + - * & | ^ << >> >>> == != < <= > >= (signed) <u <=u >u >=u /u %u.
+//
+// 64-bit: locals named in locals64 are i64; ['c64', bigint], ['load64', addr, off?], ['wrap', e] (i32 of an i64),
+// ['ext', e] (an i32 zero-extended), and the i64 operators +64 -64 *64 &64 |64 ^64 <<64 >>>64 ==64 !=64 (the
+// comparisons give an i32), ['eqz64', e], ['ctz64', e].
 
 const BIN = {
   '+': 0x6a, '-': 0x6b, '*': 0x6c, '/u': 0x6e, '%u': 0x70, '&': 0x71, '|': 0x72, '^': 0x73, '<<': 0x74, '>>': 0x75,
   '>>>': 0x76, '==': 0x46, '!=': 0x47, '<': 0x48, '<u': 0x49, '>': 0x4a, '>u': 0x4b, '<=': 0x4c, '<=u': 0x4d,
   '>=': 0x4e, '>=u': 0x4f,
+  '+64': 0x7c, '-64': 0x7d, '*64': 0x7e, '&64': 0x83, '|64': 0x84, '^64': 0x85, '<<64': 0x86, '>>>64': 0x88,
+  '==64': 0x51, '!=64': 0x52,
 };
 
 function uleb(out, v) {
@@ -45,6 +51,19 @@ function sleb(out, v) {
   }
 }
 
+function sleb64(out, v) {
+  v = BigInt.asIntN(64, v);
+  for (;;) {
+    const b = Number(v & 0x7fn);
+    v >>= 7n;
+    if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) {
+      out.push(b);
+      return;
+    }
+    out.push(b | 0x80);
+  }
+}
+
 function str(out, s) {
   uleb(out, s.length);
   for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
@@ -59,7 +78,7 @@ function section(out, id, body) {
 function compileFunction(f, index) {
   const names = new Map();
   for (const p of f.params) names.set(p, names.size);
-  for (const l of f.locals || []) {
+  for (const l of [...(f.locals || []), ...(f.locals64 || [])]) {
     if (names.has(l)) throw new Error(`${f.name}: ${l} declared twice`);
     names.set(l, names.size);
   }
@@ -155,6 +174,31 @@ function compileFunction(f, index) {
       case '!':
         expr(e[1]);
         code.push(0x45);
+        return;
+      case 'c64':
+        code.push(0x42);
+        sleb64(code, e[1]);
+        return;
+      case 'load64':
+        expr(e[1]);
+        code.push(0x29);
+        memarg(3, e[2]);
+        return;
+      case 'wrap':
+        expr(e[1]);
+        code.push(0xa7);
+        return;
+      case 'ext':
+        expr(e[1]);
+        code.push(0xad);
+        return;
+      case 'eqz64':
+        expr(e[1]);
+        code.push(0x50);
+        return;
+      case 'ctz64':
+        expr(e[1]);
+        code.push(0x7a);
         return;
       case 'memsize':
         code.push(0x3f, 0x00);
@@ -288,11 +332,16 @@ function compileFunction(f, index) {
   code.push(0x0b);
   const body = [];
   const nLocals = (f.locals || []).length;
+  const nLocals64 = (f.locals64 || []).length;
+  uleb(body, (nLocals > 0 ? 1 : 0) + (nLocals64 > 0 ? 1 : 0));
   if (nLocals > 0) {
-    uleb(body, 1);
     uleb(body, nLocals);
     body.push(0x7f);
-  } else uleb(body, 0);
+  }
+  if (nLocals64 > 0) {
+    uleb(body, nLocals64);
+    body.push(0x7e);
+  }
   for (const b of code) body.push(b);
   return body;
 }

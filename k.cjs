@@ -51,58 +51,82 @@ const canonU = {
 // Returns 1, 0 for a non-canonical escape, -1 when the line or id capacity is reached. A table slot holds
 // (gen << 21) | (id + 1), and only a slot stamped with this case's gen (header GEN) is in use, so the table needs no
 // clearing between cases.
+//
+// The new text (nOld >= 0) is first compared, eight bytes at a time, with the old text from the old line after the
+// one its previous line matched: the texts are mostly the same, so most of its lines are taken from there in runs,
+// each line whose bytes are all equal (equal bytes from a line's start parse the same, so it is that old line
+// exactly; a bare old line only when it also ends the new text). The rest is scanned eight bytes at a time for the
+// escapes, hashing as it goes: a line's hash only depends on its bytes, since words are taken from its start and from
+// just after each escape.
+const K1 = 0x9e3779b97f4a7c15n;
+const K2 = 0x100000001b3n;
+const hashByte = (b) => set('h', ['*64', ['^64', 'h', ['ext', b]], ['c64', K2]]);
 const cut = {
   name: 'cut', export: true, params: ['s', 'e', 'nOld'],
   locals: ['ls', 'le', 'lid', 'lbr', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
-    'p', 'h', 'isBare', 'w', 't', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'ob', 'lstart', 'k', 'gen'],
+    'p', 'isBare', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'lstart', 'k', 'gen', 't', 'lim', 'q', 'delta',
+    'oldEnd'],
+  locals64: ['h', 'w', 'x'],
   result: true,
   body: [
     ...loadHdr([['ls', H.LS], ['le', H.LE], ['lid', H.ID], ['lbr', H.BR], ['tab', H.TAB], ['msk', H.MASK],
       ['ih', H.IH], ['ist', H.IST], ['iln', H.ILN], ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
       ['nl', H.NLINES], ['ni', H.NIDS], ['gen', H.GEN]]),
     set('pq', ['?', ['>', 'nOld', 0], 0, -1]),
+    set('oldEnd', ['?', ['>', 'nOld', 0], ld('le', ['-', 'nOld', 1]), 0]),
     set('lstart', 's'),
     set('p', 's'),
-    set('h', 0),
+    set('h', ['c64', 0n]),
     set('isBare', 0),
     ['loop', [
       ['if', ['>=', 'nl', 'capl'], [['return', -1]]],
-      // The predicted old line first (new text only).
+      // A run of lines equal to the old text's from the predicted old line on (new text only).
       ['if', ['&&', ['&&', ['>=', 'pq', 0], ['<', 'pq', 'nOld']], ['==', 'p', 'lstart']], [
         set('os', ld('ls', 'pq')),
-        set('len', ['-', ld('le', 'pq'), 'os']),
-        set('ob', ld('lbr', 'pq')),
-        ['if', ['?', ['==', 'ob', 0], ['<=', ['+', 'lstart', 'len'], 'e'], ['==', ['+', 'lstart', 'len'], 'e']], [
-          set('i', 0),
-          ['while', ['&&', ['<=', ['+', 'i', 4], 'len'], ['==', ['load', ['+', 'os', 'i']], ['load', ['+', 'lstart', 'i']]]], [inc('i', 4)]],
-          ['if', ['>', ['+', 'i', 4], 'len'], [
-            ['while', ['&&', ['<', 'i', 'len'], ['==', ['load8', ['+', 'os', 'i']], ['load8', ['+', 'lstart', 'i']]]], [inc('i')]],
-            ['if', ['==', 'i', 'len'], [
-              st('ls', 'nl', 'lstart'),
-              st('le', 'nl', ['+', 'lstart', 'len']),
-              st('lid', 'nl', ld('lid', 'pq')),
-              st('lbr', 'nl', 'ob'),
-              inc('nl'),
-              inc('pq'),
-              ['if', ['==', 'ob', 1], [['break']]],
-              set('lstart', ['+', 'lstart', 'len']),
-              set('p', 'lstart'),
-              ['continue'],
-            ]],
+        set('lim', ['-', 'e', 'lstart']),
+        ['if', ['<', ['-', 'oldEnd', 'os'], 'lim'], [set('lim', ['-', 'oldEnd', 'os'])]],
+        set('i', 0),
+        ['loop', [
+          ['if', ['>', ['+', 'i', 8], 'lim'], [
+            ['while', ['&&', ['<', 'i', 'lim'], ['==', ['load8', ['+', 'os', 'i']], ['load8', ['+', 'lstart', 'i']]]], [inc('i')]],
+            ['break'],
           ]],
+          set('x', ['^64', ['load64', ['+', 'os', 'i']], ['load64', ['+', 'lstart', 'i']]]),
+          ['if', ['!=64', 'x', ['c64', 0n]], [set('i', ['+', 'i', ['>>>', ['wrap', ['ctz64', 'x']], 3]]), ['break']]],
+          inc('i', 8),
+        ]],
+        // Bytes [0, i) are equal: every old line wholly inside them is a new line.
+        set('delta', ['-', 'lstart', 'os']),
+        set('q', 'pq'),
+        ['while', ['&&', ['<', 'q', 'nOld'], ['<=', ['-', ld('le', 'q'), 'os'], 'i']], [
+          ['if', ['&&', ['==', ld('lbr', 'q'), 1], ['!=', ['+', ld('le', 'q'), 'delta'], 'e']], [['break']]],
+          ['if', ['>=', 'nl', 'capl'], [['return', -1]]],
+          st('ls', 'nl', ['+', ld('ls', 'q'), 'delta']),
+          st('le', 'nl', ['+', ld('le', 'q'), 'delta']),
+          st('lid', 'nl', ld('lid', 'q')),
+          st('lbr', 'nl', ld('lbr', 'q')),
+          inc('nl'),
+          inc('q'),
+        ]],
+        ['if', ['>', 'q', 'pq'], [
+          set('pq', 'q'),
+          ['if', ['==', ld('lbr', ['-', 'nl', 1]), 1], [['break']]],
+          set('lstart', ld('le', ['-', 'nl', 1])),
+          set('p', 'lstart'),
+          ['continue'],
         ]],
       ]],
       // Scan for the next escape, hashing as we go.
       ['loop', [
-        ['if', ['>', ['+', 'p', 4], 'e'], [['break']]],
-        set('w', ['load', 'p']),
-        set('t', ['^', 'w', 0x5c5c5c5c]),
-        ['if', ['&', ['&', ['-', 't', 0x01010101], ['^', 't', -1]], 0x80808080 | 0], [['break']]],
-        set('h', imul(['^', 'h', 'w'], 0x9e3779b1 | 0)),
-        inc('p', 4),
+        ['if', ['>', ['+', 'p', 8], 'e'], [['break']]],
+        set('w', ['load64', 'p']),
+        set('x', ['^64', 'w', ['c64', 0x5c5c5c5c5c5c5c5cn]]),
+        ['if', ['!=64', ['&64', ['&64', ['-64', 'x', ['c64', 0x0101010101010101n]], ['^64', 'x', ['c64', -1n]]], ['c64', 0x8080808080808080n]], ['c64', 0n]], [['break']]],
+        set('h', ['*64', ['^64', 'h', 'w'], ['c64', K1]]),
+        inc('p', 8),
       ]],
       ['while', ['&&', ['<', 'p', 'e'], ['!=', ['load8', 'p'], 0x5c]], [
-        set('h', imul(['^', 'h', ['load8', 'p']], 0x01000193)),
+        hashByte(['load8', 'p']),
         inc('p'),
       ]],
       ['if', ['>=', 'p', 'e'], [
@@ -111,12 +135,11 @@ const cut = {
         set('isBare', 1),
       ], [
         set('c', ['load8', 'p', 1]),
-        set('h', imul(['^', imul(['^', 'h', 0x5c], 0x01000193), 'c'], 0x01000193)),
+        hashByte(0x5c),
+        hashByte('c'),
         ['if', ['==', 'c', 0x75], [
           ['if', ['!', ['call', 'canonU', ['+', 'p', 2]]], [['return', 0]]],
-          ['for', [set('i', ['+', 'p', 2])], ['<', 'i', ['+', 'p', 6]], [inc('i')], [
-            set('h', imul(['^', 'h', ['load8', 'i']], 0x01000193)),
-          ]],
+          ['for', [set('i', ['+', 'p', 2])], ['<', 'i', ['+', 'p', 6]], [inc('i')], [hashByte(['load8', 'i'])]],
           inc('p', 6),
           ['continue'],
         ]],
@@ -131,7 +154,8 @@ const cut = {
       ]],
       // The line [lstart, k) with hash h: its id.
       set('len', ['-', 'k', 'lstart']),
-      set('hh', imul(['^', 'h', 'len'], 0x85ebca6b | 0)),
+      set('hh', ['wrap', ['^64', 'h', ['>>>64', 'h', ['c64', 32n]]]]),
+      set('hh', ['*', ['^', 'hh', 'len'], 0x85ebca6b | 0]),
       set('hh', ['^', 'hh', ['>>>', 'hh', 15]]),
       set('slot', ['&', 'hh', 'msk']),
       set('id', -1),
@@ -142,8 +166,8 @@ const cut = {
         ['if', ['&&', ['==', ld('ih', 'c'), 'hh'], ['==', ld('iln', 'c'), 'len']], [
           set('o', ld('ist', 'c')),
           set('i', 0),
-          ['while', ['&&', ['<=', ['+', 'i', 4], 'len'], ['==', ['load', ['+', 'o', 'i']], ['load', ['+', 'lstart', 'i']]]], [inc('i', 4)]],
-          ['if', ['>', ['+', 'i', 4], 'len'], [
+          ['while', ['&&', ['<=', ['+', 'i', 8], 'len'], ['==64', ['load64', ['+', 'o', 'i']], ['load64', ['+', 'lstart', 'i']]]], [inc('i', 8)]],
+          ['if', ['>', ['+', 'i', 8], 'len'], [
             ['while', ['&&', ['<', 'i', 'len'], ['==', ['load8', ['+', 'o', 'i']], ['load8', ['+', 'lstart', 'i']]]], [inc('i')]],
             ['if', ['==', 'i', 'len'], [set('id', 'c'), ['break']]],
           ]],
@@ -169,7 +193,7 @@ const cut = {
       inc('nl'),
       ['if', ['==', 'isBare', 1], [['break']]],
       set('lstart', 'k'),
-      set('h', 0),
+      set('h', ['c64', 0n]),
     ]],
     ['store', 0, 'nl', H.NLINES],
     ['store', 0, 'ni', H.NIDS],
