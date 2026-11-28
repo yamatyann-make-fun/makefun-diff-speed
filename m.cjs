@@ -6,7 +6,7 @@
 // region, which is then written out as it stands. A case with a non-canonical escape takes the string mode (d.cjs,
 // loaded only then).
 
-const { MORE, QUOTE, use, stringEnd, edge, skipWs, walkObject } = require('./j.cjs');
+const { MORE, QUOTE, use, shift, stringEnd, edge, skipWs, walkObject } = require('./j.cjs');
 
 let buf;
 
@@ -17,7 +17,7 @@ function main() {
   const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
   const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
   const PAGE = 65536;
-  const CHUNK = 1 << 19;
+  const CHUNK = 1 << 17;
   const BEAM = 24;
   const align = (v) => (v + 7) & ~7;
   const fd = fs.openSync(inDir + '/cases.json', 'r');
@@ -39,9 +39,11 @@ function main() {
     buf = Buffer.from(mem.buffer, 0, IN + winLen);
     use(buf);
   };
+  let hint = CHUNK; // how much to read when a case runs out: the last case's size, else a chunk
   const readMore = () => {
     if (fileOff >= size) return false;
-    const want = Math.min(CHUNK, size - fileOff);
+    const want = Math.min(Math.max(CHUNK, hint), size - fileOff);
+    hint = CHUNK;
     const into = new Uint8Array(mem.buffer, IN + winLen, want);
     let got = 0;
     while (got < want) {
@@ -58,6 +60,7 @@ function main() {
   const slide = (p) => {
     const keep = IN + winLen - p;
     if (p > IN && keep > 0) new Uint8Array(mem.buffer).copyWithin(IN, p, p + keep);
+    shift(p - IN);
     winLen = keep;
     view();
     return IN;
@@ -166,6 +169,7 @@ function main() {
       }),
     );
     const caseEnd = r.end;
+    hint = caseEnd - r.p; // the next case is likely about as long
     // The answer is written just past the window's bytes (pages the window uses anyway), and out before more input
     // is read; the room up to WORK holds any answer (at most four bytes per input byte).
     const op0 = align(IN + winLen + 64);

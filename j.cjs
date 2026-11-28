@@ -13,13 +13,34 @@ function use(b) {
 // Thrown when a value runs past the bytes read so far (the WebAssembly mode reads its input a window at a time).
 const MORE = { more: true };
 
+// A string that ran out of bytes is resumed where its search stopped (the bytes before it hold no quote at all), so
+// reading a long string a piece at a time costs one scan of it. shift() moves that place with the bytes.
+let pendS = -1;
+let pendAt = -1;
+
+function shift(delta) {
+  pendS -= delta;
+  pendAt -= delta;
+}
+
 function stringEnd(s) {
-  let q = buf.indexOf(QUOTE, s);
+  let q = buf.indexOf(QUOTE, s === pendS ? pendAt : s);
   for (;;) {
-    if (q < 0) throw MORE;
+    if (q < 0) {
+      if (s !== pendS || buf.length > pendAt) {
+        // Resume after the last quote seen (an escaped one), else after everything read.
+        pendS = s;
+        pendAt = Math.max(s, buf.length - 1);
+        while (pendAt > s && buf[pendAt - 1] === BS) pendAt--;
+      }
+      throw MORE;
+    }
     let b = q - 1;
     while (b >= s && buf[b] === BS) b--;
-    if (((q - 1 - b) & 1) === 0) return q;
+    if (((q - 1 - b) & 1) === 0) {
+      if (s === pendS) pendS = -1;
+      return q;
+    }
     q = buf.indexOf(QUOTE, q + 1);
   }
 }
@@ -95,4 +116,4 @@ function walkObject(p, onKey) {
   }
 }
 
-module.exports = { MORE, QUOTE, use, stringEnd, edge, skipWs, skipValue, walkObject };
+module.exports = { MORE, QUOTE, use, shift, stringEnd, edge, skipWs, skipValue, walkObject };
