@@ -261,10 +261,14 @@ const prep = {
       ]],
     ]],
     // Suffix minima (filled with BIG) and the Fenwick trees over j (position m - j + 1).
-    ['for', [set('i', 0)], ['<=', 'i', 'nn'], [inc('i')], [st('spi', 'i', BIG), st('smi', 'i', BIG)]],
-    ['for', [set('j', 0)], ['<=', 'j', 'mm'], [inc('j')], [st('spj', 'j', BIG), st('smj', 'j', BIG)]],
+    // (Filled with the bytes 0x3f: every entry 0x3f3f3f3f, above any bound there is.)
+    ['fill', 'spi', 0x3f, ['<<', ['+', 'nn', 1], 2]],
+    ['fill', 'smi', 0x3f, ['<<', ['+', 'nn', 1], 2]],
+    ['fill', 'spj', 0x3f, ['<<', ['+', 'mm', 1], 2]],
+    ['fill', 'smj', 0x3f, ['<<', ['+', 'mm', 1], 2]],
     set('top', ['+', 'mm', 1]),
-    ['for', [set('t', 0)], ['<=', 't', 'top'], [inc('t')], [st('f1', 't', BIG), st('f2', 't', BIG)]],
+    ['fill', 'f1', 0x3f, ['<<', ['+', 'top', 1], 2]],
+    ['fill', 'f2', 0x3f, ['<<', ['+', 'top', 1], 2]],
     set('sEnd', ['+', ld('xa', 'nn'), ld('xb', 'mm')]),
     set('vEnd', ['-', ld('ra', 'nn'), ld('rb', 'mm')]),
     ['for', [set('t', 1)], ['<=', 't', 'top'], [set('t', ['+', 't', ['&', 't', ['-', 0, 't']]])], [
