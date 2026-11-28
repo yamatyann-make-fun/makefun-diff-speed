@@ -101,7 +101,7 @@ function main() {
     i32[H.CAPI >> 2] = tabSize >> 1;
     i32[H.TRCAP >> 2] = trCap;
     // The lines (live until the patch is written), then the steps and the script.
-    for (const s of [H.LS, H.LE, H.ID, H.BR]) take(s, capL + 2);
+    for (const s of [H.LS, H.ID]) take(s, capL + 2);
     for (const s of [H.LO, H.HI, H.AT]) take(s, capL + 8);
     take(H.SEG, 3 * (capL + 4));
     take(H.CH, 4 * (capL + 4));

@@ -8,7 +8,7 @@ const H = {
   LS: 16, LE: 20, ID: 24, BR: 28, TAB: 32, IH: 36, IST: 40, ILN: 44, ILI: 48, CAPL: 52, CAPI: 56,
   CA: 60, CB: 64, PB: 68, XA: 72, RA: 76, XB: 80, RB: 84, SPI: 88, SMI: 92, SPJ: 96, SMJ: 100, F1: 104, F2: 108,
   LO: 112, HI: 116, AT: 120, TR: 124, TRCAP: 128, SEG: 136, CH: 144,
-  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180, FS: 184, GEN: 188, NARROW: 192,
+  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180, FS: 184, GEN: 188, NARROW: 192, OLDE: 196, OLDB: 200, NEWE: 204, NEWB: 208, NOLD: 212,
 };
 
 const BIG = 0x3fffffff;
@@ -58,23 +58,27 @@ const canonU = {
 // exactly; a bare old line only when it also ends the new text). The rest is scanned sixteen bytes at a time for
 // backslashes (the escapes), and each line is hashed from its length and its first and last bytes (masked to the
 // line when it is short), so the hash only depends on the line's bytes; equal hashes are then compared in full.
+//
+// Only each line's start is kept (LS): a line ends where the next one starts, except the last line of each text,
+// which ends at the text's end (OLDE / NEWE in the header) and is bare (no newline) when OLDB / NEWB says so.
 const K1 = 0x9e3779b97f4a7c15n;
 const K2 = 0xc2b2ae3d27d4eb4fn;
 const cut = {
   name: 'cut', export: true, params: ['s', 'e', 'nOld'],
-  locals: ['ls', 'le', 'lid', 'lbr', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
+  locals: ['ls', 'lastBare', 'lid', 'oldBare', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
     'p', 'isBare', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'lstart', 'k', 'gen', 't', 'lim', 'q', 'delta',
     'oldEnd', 'mk'],
   locals64: ['h', 'x'],
   locals128: ['bsv'],
   result: true,
   body: [
-    ...loadHdr([['ls', H.LS], ['le', H.LE], ['lid', H.ID], ['lbr', H.BR], ['tab', H.TAB], ['msk', H.MASK],
+    ...loadHdr([['ls', H.LS], ['lid', H.ID], ['oldBare', H.OLDB], ['tab', H.TAB], ['msk', H.MASK],
       ['ih', H.IH], ['ist', H.IST], ['iln', H.ILN], ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
       ['nl', H.NLINES], ['ni', H.NIDS], ['gen', H.GEN]]),
     set('bsv', ['splat8', 0x5c]),
     set('pq', ['?', ['>', 'nOld', 0], 0, -1]),
-    set('oldEnd', ['?', ['>', 'nOld', 0], ld('le', ['-', 'nOld', 1]), 0]),
+    set('oldEnd', ['?', ['>', 'nOld', 0], hdr(H.OLDE), 0]),
+    set('lastBare', 0),
     set('lstart', 's'),
     set('p', 's'),
     set('isBare', 0),
@@ -98,20 +102,20 @@ const cut = {
         // Bytes [0, i) are equal: every old line wholly inside them is a new line.
         set('delta', ['-', 'lstart', 'os']),
         set('q', 'pq'),
-        ['while', ['&&', ['<', 'q', 'nOld'], ['<=', ['-', ld('le', 'q'), 'os'], 'i']], [
-          ['if', ['&&', ['==', ld('lbr', 'q'), 1], ['!=', ['+', ld('le', 'q'), 'delta'], 'e']], [['break']]],
+        ['while', ['&&', ['<', 'q', 'nOld'], ['<=', ['-', ['?', ['==', 'q', ['-', 'nOld', 1]], 'oldEnd', ld('ls', ['+', 'q', 1])], 'os'], 'i']], [
+          // The old text's bare last line is this text's line only when it also ends this text.
+          ['if', ['&&', ['&&', ['==', 'q', ['-', 'nOld', 1]], 'oldBare'], ['!=', ['+', 'oldEnd', 'delta'], 'e']], [['break']]],
           ['if', ['>=', 'nl', 'capl'], [['return', -1]]],
           st('ls', 'nl', ['+', ld('ls', 'q'), 'delta']),
-          st('le', 'nl', ['+', ld('le', 'q'), 'delta']),
           st('lid', 'nl', ld('lid', 'q')),
-          st('lbr', 'nl', ld('lbr', 'q')),
           inc('nl'),
           inc('q'),
         ]],
         ['if', ['>', 'q', 'pq'], [
           set('pq', 'q'),
-          ['if', ['==', ld('lbr', ['-', 'nl', 1]), 1], [['break']]],
-          set('lstart', ld('le', ['-', 'nl', 1])),
+          set('lastBare', 0),
+          ['if', ['&&', ['==', 'q', 'nOld'], 'oldBare'], [set('lastBare', 1), ['break']]],
+          set('lstart', ['+', ['?', ['==', 'q', 'nOld'], 'oldEnd', ld('ls', 'q')], 'delta']),
           set('p', 'lstart'),
           ['continue'],
         ]],
@@ -193,15 +197,19 @@ const cut = {
         ['if', ['&&', ['>=', 'pq', 0], ['>=', ld('ili', 'id'), 0]], [set('pq', ['+', ld('ili', 'id'), 1])]],
       ]],
       st('ls', 'nl', 'lstart'),
-      st('le', 'nl', 'k'),
       st('lid', 'nl', 'id'),
-      st('lbr', 'nl', 'isBare'),
+      set('lastBare', 'isBare'),
       inc('nl'),
       ['if', ['==', 'isBare', 1], [['break']]],
       set('lstart', 'k'),
     ]],
     ['store', 0, 'nl', H.NLINES],
     ['store', 0, 'ni', H.NIDS],
+    ['if', ['<', 'nOld', 0], [
+      ['store', 0, 'e', H.OLDE], ['store', 0, 'lastBare', H.OLDB], ['store', 0, 'nl', H.NOLD],
+    ], [
+      ['store', 0, 'e', H.NEWE], ['store', 0, 'lastBare', H.NEWB],
+    ]],
     ['return', 1],
   ],
 };
@@ -529,17 +537,33 @@ const putInt = {
     ['return', ['+', 'p', 'n']],
   ],
 };
-// Writes op c and line li (old and new lines both index LS/LE/BR), "\n%\n" after a bare line; returns the new p.
+// Where line li ends (see cut: only the starts are kept), and whether it is bare (it ends its text with no newline).
+const lineEnd = {
+  name: 'lineEnd', params: ['li'], locals: ['n'], result: true, body: [
+    set('n', hdr(H.NOLD)),
+    ['if', ['==', 'li', ['-', 'n', 1]], [['return', hdr(H.OLDE)]]],
+    ['if', ['==', 'li', ['-', hdr(H.NLINES), 1]], [['return', hdr(H.NEWE)]]],
+    ['return', ld(hdr(H.LS), ['+', 'li', 1])],
+  ],
+};
+const lineBare = {
+  name: 'lineBare', params: ['li'], result: true, body: [
+    ['if', ['==', 'li', ['-', hdr(H.NOLD), 1]], [['return', hdr(H.OLDB)]]],
+    ['if', ['==', 'li', ['-', hdr(H.NLINES), 1]], [['return', hdr(H.NEWB)]]],
+    ['return', 0],
+  ],
+};
+// Writes op c and line li (old and new lines both index LS), "\n%\n" after a bare line; returns the new p.
 const putLine = {
   name: 'putLine', params: ['p', 'c', 'li'], locals: ['s', 'e', 'len'], result: true, body: [
     ['store8', 'p', 'c'],
     inc('p'),
     set('s', ld(hdr(H.LS), 'li')),
-    set('e', ld(hdr(H.LE), 'li')),
+    set('e', ['call', 'lineEnd', 'li']),
     set('len', ['-', 'e', 's']),
     ['copy', 'p', 's', 'len'],
     set('p', ['+', 'p', 'len']),
-    ['if', ['==', ld(hdr(H.BR), 'li'), 1], [
+    ['if', ['call', 'lineBare', 'li'], [
       ['store', 'p', 0x5c256e5c], // the bytes 5c 6e 25 5c (backslash, n, %, backslash), then the n
       ['store8', 'p', 0x6e, 4],
       set('p', ['+', 'p', 5]),
@@ -589,8 +613,8 @@ const patch = {
       set('prevEnd', ['+', ld('ch', 'c'), ld('ch', ['+', 'c', 2])]),
     ]],
     set('bound', ['+', ['*', ['+', 'hunks', 2], 64], ['*', ['+', 'n', 'm'], 6]]),
-    ['if', ['>', 'n', 0], [set('bound', ['+', 'bound', ['-', ld(hdr(H.LE), ['-', 'n', 1]), ld(hdr(H.LS), 0)]])]],
-    ['if', ['>', 'm', 0], [set('bound', ['+', 'bound', ['-', ld(hdr(H.LE), ['-', ['+', 'n', 'm'], 1]), ld(hdr(H.LS), 'n')]])]],
+    ['if', ['>', 'n', 0], [set('bound', ['+', 'bound', ['-', hdr(H.OLDE), ld(hdr(H.LS), 0)]])]],
+    ['if', ['>', 'm', 0], [set('bound', ['+', 'bound', ['-', hdr(H.NEWE), ld(hdr(H.LS), 'n')]])]],
     ['if', ['>', 'bound', 'lim'], [['return', -1]]],
     ['store8', 'p', 0x22],
     inc('p'),
@@ -647,6 +671,7 @@ const patch = {
   ],
 };
 
-const FUNCS = [hexval, canonU, u16, cut, prep, search, searchBeam, search16, searchBeam16, valueAt, back, putInt, putLine, patch];
+const FUNCS = [hexval, canonU, u16, cut, prep, search, searchBeam, search16, searchBeam16, valueAt, back, putInt, lineEnd,
+  lineBare, putLine, patch];
 
 module.exports = { H, FUNCS };
