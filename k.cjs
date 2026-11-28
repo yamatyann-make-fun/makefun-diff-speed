@@ -346,6 +346,8 @@ const prep = {
 // The beam variant (searchBeam(W)) is only a heuristic for U: each step keeps the points whose d + h is within W of
 // the step's least, so it never dies out, and the step at which it reaches the end is the length of a real script,
 // an upper bound on D for the exact search to use.
+// Each row of the trace (step d: diagonals lo[d] .. hi[d] in steps of 2 from at[d]) has a dead point stored on each
+// side, so a cell reads its two candidates from the row before with no range test: they are consecutive elements.
 // The trace's element i: its address, value (-1 for a dead point) and store.
 const trAt = (narrow, i) => ['+', 'tr', ['<<', i, narrow ? 1 : 2]];
 const trLd = (narrow, i) => (narrow ? ['call', 'u16', ['load16', trAt(true, i)]] : ['load', trAt(false, i)]);
@@ -357,7 +359,7 @@ const makeSearch = (beam, narrow) => ({
   name: (beam ? 'searchBeam' : 'search') + (narrow ? '16' : ''), export: true, params: [beam ? 'W' : 'U'],
   locals: ['lid', 'a0', 'b0', 'n', 'm', 'lo', 'hi', 'stp', 'tr', 'cap', 'xa', 'ra', 'xb', 'rb', 'spi', 'smi', 'spj',
     'smj', 'x', 'top', 'd', 'pLo', 'pHi', 'pAt', 'kLo', 'kHi', 'width', 'base', 'first', 'last', 'slack', 'k', 'idx',
-    'xDel', 'xIns', 'v', 'xx', 'yy', 'u', 'h', 'h2', 'skip', 'pa', 'pb', 'fs', 'fmin', 'U', 'W'].filter((x) => x !== (beam ? 'W' : 'U')),
+    'xDel', 'xIns', 'v', 'xx', 'yy', 'u', 'h', 'h2', 'skip', 'pa', 'pb', 'fs', 'fmin', 'j', 'U', 'W'].filter((x) => x !== (beam ? 'W' : 'U')),
   result: true,
   body: [
     ...loadHdr([['lid', H.ID], ['a0', H.A0], ['b0', H.B0], ['n', H.NN], ['m', H.MM], ['lo', H.LO], ['hi', H.HI],
@@ -368,9 +370,9 @@ const makeSearch = (beam, narrow) => ({
     set('pb', at('lid', 'b0')),
     set('x', 0),
     ['while', ['&&', ['&&', ['<', 'x', 'n'], ['<', 'x', 'm']], ['==', ld('pa', 'x'), ld('pb', 'x')]], [inc('x')]],
-    st('lo', 0, 0), st('hi', 0, 0), st('stp', 0, 0), trSt(narrow, 0, 'x'),
+    st('lo', 0, 0), st('hi', 0, 0), st('stp', 0, 1), trSt(narrow, 0, -1), trSt(narrow, 1, 'x'), trSt(narrow, 2, -1),
     ['if', ['&&', ['>=', 'x', 'n'], ['>=', 'x', 'm']], [['return', 0]]],
-    set('top', 1),
+    set('top', 2), // the last row's right-hand dead point, which is the next row's left-hand one
     ['for', [set('d', 1)], ['<=', 'd', 'U'], [inc('d')], [
       set('pLo', ld('lo', ['-', 'd', 1])),
       set('pHi', ld('hi', ['-', 'd', 1])),
@@ -381,23 +383,20 @@ const makeSearch = (beam, narrow) => ({
       ['if', ['<', 'kLo', ['-', 0, 'm']], [set('kLo', ['+', 'kLo', ['&', ['+', ['-', ['-', 0, 'm'], 'kLo'], 1], -2]])]],
       ['if', ['>', 'kHi', 'n'], [set('kHi', ['-', 'kHi', ['&', ['+', ['-', 'kHi', 'n'], 1], -2]])]],
       set('width', ['+', ['>>', ['-', 'kHi', 'kLo'], 1], 1]),
-      ['if', ['>', ['+', 'top', 'width'], 'cap'], [['return', -2]]],
-      set('base', 'top'),
+      ['if', ['>', ['+', ['+', 'top', 'width'], 2], 'cap'], [['return', -2]]],
+      set('base', ['+', 'top', 1]),
+      set('j', ['+', 'pAt', ['>>', ['-', ['-', 'kLo', 1], 'pLo'], 1]]), // the candidate by deletion of the first cell
       set('first', 0x7fffffff),
       set('last', -0x7fffffff),
       set('slack', ['-', 'U', 'd']),
       set('fmin', 0x7fffffff),
-      ['for', [set('k', 'kLo'), set('idx', 'base')], ['<=', 'k', 'kHi'], [inc('k', 2), inc('idx')], [
+      ['for', [set('k', 'kLo'), set('idx', 'base')], ['<=', 'k', 'kHi'], [inc('k', 2), inc('idx'), inc('j')], [
         set('xDel', -1),
-        ['if', ['&&', ['>=', ['-', 'k', 1], 'pLo'], ['<=', ['-', 'k', 1], 'pHi']], [
-          set('v', trLd(narrow, ['+', 'pAt', ['>>', ['-', ['-', 'k', 1], 'pLo'], 1]])),
-          ['if', ['&&', ['>=', 'v', 0], ['<', 'v', 'n']], [set('xDel', ['+', 'v', 1])]],
-        ]],
+        set('v', trLd(narrow, 'j')),
+        ['if', ['&&', ['>=', 'v', 0], ['<', 'v', 'n']], [set('xDel', ['+', 'v', 1])]],
         set('xIns', -1),
-        ['if', ['&&', ['>=', ['+', 'k', 1], 'pLo'], ['<=', ['+', 'k', 1], 'pHi']], [
-          set('v', trLd(narrow, ['+', 'pAt', ['>>', ['-', ['+', 'k', 1], 'pLo'], 1]])),
-          ['if', ['&&', ['>=', 'v', 0], ['<', ['-', ['-', 'v', 'k'], 1], 'm']], [set('xIns', 'v')]],
-        ]],
+        set('v', trLd(narrow, ['+', 'j', 1])),
+        ['if', ['&&', ['>=', 'v', 0], ['<', ['-', ['-', 'v', 'k'], 1], 'm']], [set('xIns', 'v')]],
         set('xx', ['?', ['>=', 'xDel', 'xIns'], 'xDel', 'xIns']),
         ['if', ['<', 'xx', 0], [trSt(narrow, 'idx', -1), ['continue']]],
         set('yy', ['-', 'xx', 'k']),
@@ -439,6 +438,7 @@ const makeSearch = (beam, narrow) => ({
       ]],
       st('lo', 'd', 'first'), st('hi', 'd', 'last'), st('stp', 'd', 'base'),
       set('top', ['+', ['+', 'base', ['>>', ['-', 'last', 'first'], 1]], 1]),
+      trSt(narrow, 'top', -1),
     ]],
     ['return', -1],
   ],
