@@ -78,6 +78,19 @@ function main() {
   let capL = 0;
   let trCap = 1 << 20;
   let tabSize = 0;
+  let shared = 0; // where the cut's and the bound's rooms begin
+  /** Packs the bound's and the search's arrays tightly from the shared room's start, for n old and m new lines. */
+  const pack = (n, m, ids) => {
+    let a = shared;
+    const take = (slot, count) => {
+      i32[slot >> 2] = a;
+      a = align(a + 4 * count);
+    };
+    for (const s of [H.CA, H.CB, H.PB]) take(s, ids + 2);
+    for (const s of [H.XA, H.SPI, H.SMI]) take(s, n + 4);
+    for (const s of [H.XB, H.SPJ, H.SMJ, H.F1, H.F2]) take(s, m + 4);
+    take(H.FS, n + m + 8);
+  };
   const layout = (lines) => {
     // Room for a power of two lines, so that cases of about one size share one layout (and its pages).
     capL = 1 << 12;
@@ -107,9 +120,9 @@ function main() {
     take(H.CH, 4 * (capL + 4));
     // The hash table and the ids' records live only while the lines are cut (the table is cleared for each case);
     // the bound's and the search's arrays come after the cut, so they share the same room (fewer pages touched).
-    const shared = a;
+    shared = a;
     take(H.TAB, tabSize);
-    for (const s of [H.IH, H.IST, H.ILN, H.ILI]) take(s, capL + 2);
+    for (const s of [H.IH, H.IST, H.ILN, H.ILI]) take(s, (tabSize >> 1) + 2);
     const cutEnd = a;
     a = shared;
     for (const s of [H.CA, H.CB, H.PB]) take(s, capL + 2);
@@ -187,6 +200,7 @@ function main() {
         break;
       }
       const m = i32[H.NLINES >> 2] - n;
+      pack(n, m, i32[H.NIDS >> 2]);
       const h0 = kernels.prep(n, m);
       let D = -1;
       if (h0 >= 0) {
