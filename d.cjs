@@ -226,36 +226,47 @@ function growSteps(need) {
   stepAt = at;
 }
 
-/** The pruned greedy search with bound U; returns the step at which it reaches (n, m), or -1 if it dies out. */
+/**
+ * The pruned greedy search with bound U; returns the step at which it reaches (n, m), or -1 if it dies out. One flat
+ * loop with every array in a local, so that the (synchronous) on-stack replacement optimises all of it at once.
+ */
 function search(A, a0, n, B, b0, m, U) {
-  const delta = n - m;
   // d = 0: diagonal 0, the snake from (0, 0).
   let x = 0;
   while (x < n && x < m && A[a0 + x] === B[b0 + x]) x++;
-  if (x >= n && x >= m) {
-    stepLo[0] = 0;
-    stepHi[0] = 0;
-    stepAt[0] = 0;
-    trace[0] = x;
-    return 0;
-  }
   stepLo[0] = 0;
   stepHi[0] = 0;
   stepAt[0] = 0;
   trace[0] = x;
+  if (x >= n && x >= m) return 0;
+  if (U + 2 > stepLo.length) growSteps(U + 2);
+  const lo = stepLo;
+  const hi = stepHi;
+  const st = stepAt;
+  const xa = XA;
+  const ra = RA;
+  const xb = XB;
+  const rb = RB;
+  const spi = SPi;
+  const smi = SMi;
+  const spj = SPj;
+  const smj = SMj;
+  let tr = trace;
   let top = 1;
   for (let d = 1; d <= U; d++) {
-    if (d >= stepLo.length) growSteps(d + 1);
-    const pLo = stepLo[d - 1];
-    const pHi = stepHi[d - 1];
-    const pAt = stepAt[d - 1];
+    const pLo = lo[d - 1];
+    const pHi = hi[d - 1];
+    const pAt = st[d - 1];
     if (pHi < pLo) return -1;
     let kLo = pLo - 1;
     let kHi = pHi + 1;
-    if (kLo < -m) kLo = kLo + 2 * Math.ceil((-m - kLo) / 2);
-    if (kHi > n) kHi = kHi - 2 * Math.ceil((kHi - n) / 2);
+    if (kLo < -m) kLo += 2 * Math.ceil((-m - kLo) / 2);
+    if (kHi > n) kHi -= 2 * Math.ceil((kHi - n) / 2);
     const width = ((kHi - kLo) >> 1) + 1;
-    if (top + width > trace.length) growTrace(top + width);
+    if (top + width > tr.length) {
+      growTrace(top + width);
+      tr = trace;
+    }
     const at = top;
     let first = 0x7fffffff;
     let last = -0x7fffffff;
@@ -264,17 +275,17 @@ function search(A, a0, n, B, b0, m, U) {
       // Candidates from step d - 1: diagonal k - 1 (deletion) and k + 1 (insertion).
       let xDel = -1;
       if (k - 1 >= pLo && k - 1 <= pHi) {
-        const v = trace[pAt + ((k - 1 - pLo) >> 1)];
+        const v = tr[pAt + ((k - 1 - pLo) >> 1)];
         if (v >= 0 && v < n) xDel = v + 1;
       }
       let xIns = -1;
       if (k + 1 >= pLo && k + 1 <= pHi) {
-        const v = trace[pAt + ((k + 1 - pLo) >> 1)];
+        const v = tr[pAt + ((k + 1 - pLo) >> 1)];
         if (v >= 0 && v - k - 1 < m) xIns = v;
       }
       let xx = xDel >= xIns ? xDel : xIns;
       if (xx < 0) {
-        trace[idx] = -1;
+        tr[idx] = -1;
         continue;
       }
       let yy = xx - k;
@@ -283,35 +294,42 @@ function search(A, a0, n, B, b0, m, U) {
         yy++;
       }
       if (xx >= n && yy >= m) {
-        trace[idx] = xx;
-        stepLo[d] = kLo;
-        stepHi[d] = kHi;
-        stepAt[d] = at;
+        tr[idx] = xx;
+        lo[d] = kLo;
+        hi[d] = kHi;
+        st[d] = at;
         return d;
       }
-      // Prune: a point whose bound already exceeds U lies on no path that reaches the end within U edits.
-      if (bound(xx, yy) > slack) {
-        trace[idx] = -1;
+      // Prune: a point whose bound h (see bound()) exceeds what is left of U lies on no path to the end within U.
+      const u = ra[xx] - rb[yy];
+      let h = spi[xx] - u;
+      let h2 = smi[xx] + u;
+      if (h2 > h) h = h2;
+      h2 = spj[yy] - u;
+      if (h2 > h) h = h2;
+      h2 = smj[yy] + u;
+      if (h2 > h) h = h2;
+      if (h - xa[xx] - xb[yy] > slack) {
+        tr[idx] = -1;
         continue;
       }
-      trace[idx] = xx;
+      tr[idx] = xx;
       if (k < first) first = k;
       last = k;
     }
     // Keep only the live span (dead ends trimmed) to bound the next step's range.
     if (last < first) {
-      stepLo[d] = 1;
-      stepHi[d] = 0;
-      stepAt[d] = at;
+      lo[d] = 1;
+      hi[d] = 0;
+      st[d] = at;
       return -1;
     }
     const skip = (first - kLo) >> 1;
-    if (skip > 0) trace.copyWithin(at, at + skip, at + skip + ((last - first) >> 1) + 1);
-    stepLo[d] = first;
-    stepHi[d] = last;
-    stepAt[d] = at;
+    if (skip > 0) tr.copyWithin(at, at + skip, at + skip + ((last - first) >> 1) + 1);
+    lo[d] = first;
+    hi[d] = last;
+    st[d] = at;
     top = at + ((last - first) >> 1) + 1;
-    void delta;
   }
   return -1;
 }
@@ -580,6 +598,7 @@ let table = new Int32Array(1 << 18);
 let idHash = new Int32Array(1 << 17);
 let idStart = new Int32Array(1 << 17);
 let idLen = new Int32Array(1 << 17);
+let idLine = new Int32Array(1 << 17); // the first old line with the id, or -1
 let nLines = 0;
 let nIds = 0;
 let mask = 0;
@@ -605,12 +624,15 @@ function growIds() {
   const a = new Int32Array(size);
   const b = new Int32Array(size);
   const c = new Int32Array(size);
+  const d = new Int32Array(size);
   a.set(idHash);
   b.set(idStart);
   c.set(idLen);
+  d.set(idLine);
   idHash = a;
   idStart = b;
   idLen = c;
+  idLine = d;
 }
 
 /** Whether the len bytes at s and at t are equal. */
@@ -656,45 +678,162 @@ function addLine(s, e, h, isBare) {
  * Cuts the escaped string buf[s, e) into lines (appended at nLines) and interns them, in one pass that hashes each
  * line while it looks for escapes four bytes at a time. The hash only depends on a line's bytes: words are taken from
  * the line's start and from just after each escape, and the escapes' own bytes are hashed one by one. Returns false
- * when the string holds a non-canonical escape (JSON.stringify would have written it otherwise).
+ * when the string holds a non-canonical escape (JSON.stringify would have written it otherwise). Interning is inlined
+ * (see intern()) so the whole pass is one loop for the optimiser.
+ *
+ * With nOld >= 0 (the new text, its old lines at [0, nOld)) each line is first compared with the old line after the
+ * one the previous line matched: the texts are mostly the same, so most lines are taken from there with one compare
+ * and no hash. Equal bytes from a line's start parse the same, so an equal old line is this line exactly (a bare old
+ * line, which has no newline, only when it also ends this text).
  */
-function cutLines(s, e) {
+function cutLines(s, e, nOld) {
+  const b = buf;
+  const dv = view;
+  const tab = table;
+  const msk = mask;
+  let lStart = lineStart;
+  let lEnd = lineEnd;
+  let lId = ids;
+  let lBare = bare;
+  let hHash = idHash;
+  let hStart = idStart;
+  let hLen = idLen;
+  let hLine = idLine;
+  let nl = nLines;
+  let pq = nOld > 0 ? 0 : nOld; // the predicted old line (new text only)
+  let ni = nIds;
   let ls = s;
   let p = s;
   let h = 0;
+  let isBare = 0;
   for (;;) {
+    if (pq >= 0 && pq < nOld && p === ls) {
+      const os = lStart[pq];
+      const len = lEnd[pq] - os;
+      const ob = lBare[pq];
+      if (ob === 0 ? ls + len <= e : ls + len === e) {
+        let i = 0;
+        for (; i + 4 <= len; i += 4) if (dv.getInt32(os + i, true) !== dv.getInt32(ls + i, true)) break;
+        if (i + 4 > len) {
+          for (; i < len; i++) if (b[os + i] !== b[ls + i]) break;
+          if (i === len) {
+            if (nl === lStart.length) {
+              nLines = nl;
+              growLines();
+              lStart = lineStart;
+              lEnd = lineEnd;
+              lId = ids;
+              lBare = bare;
+            }
+            lStart[nl] = ls;
+            lEnd[nl] = ls + len;
+            lId[nl] = lId[pq];
+            lBare[nl] = ob;
+            nl++;
+            pq++;
+            if (ob === 1) break;
+            ls += len;
+            p = ls;
+            continue;
+          }
+        }
+      }
+    }
     while (p + 4 <= e) {
-      const w = view.getInt32(p, true);
+      const w = dv.getInt32(p, true);
       const t = w ^ 0x5c5c5c5c;
       if (((t - 0x01010101) & ~t & 0x80808080) !== 0) break; // a backslash in this word
       h = Math.imul(h ^ w, 0x9e3779b1);
       p += 4;
     }
-    while (p < e && buf[p] !== BS) {
-      h = Math.imul(h ^ buf[p], 0x01000193);
+    while (p < e && b[p] !== BS) {
+      h = Math.imul(h ^ b[p], 0x01000193);
       p++;
     }
-    if (p >= e) break;
-    const c = buf[p + 1];
-    h = Math.imul(Math.imul(h ^ BS, 0x01000193) ^ c, 0x01000193);
-    if (c === 0x6e) {
+    let le;
+    if (p >= e) {
+      if (ls >= e) break;
+      le = e;
+      isBare = 1;
+    } else {
+      const c = b[p + 1];
+      h = Math.imul(Math.imul(h ^ BS, 0x01000193) ^ c, 0x01000193);
+      if (c === 0x75) {
+        if (!canonicalU(p + 2)) return false;
+        for (let k = p + 2; k < p + 6; k++) h = Math.imul(h ^ b[k], 0x01000193);
+        p += 6;
+        continue;
+      }
+      if (c !== 0x6e) {
+        if (c !== 0x72 && c !== 0x22 && c !== BS && c !== 0x74 && c !== 0x62 && c !== 0x66) return false;
+        p += 2;
+        continue;
+      }
       // A newline escape: the line ends after it.
       p += 2;
-      addLine(ls, p, h, 0);
-      ls = p;
-      h = 0;
-      continue;
+      le = p;
     }
-    if (c === 0x75) {
-      if (!canonicalU(p + 2)) return false;
-      for (let k = p + 2; k < p + 6; k++) h = Math.imul(h ^ buf[k], 0x01000193);
-      p += 6;
-      continue;
+    // The line [ls, le) with hash h: its id (intern(), inlined).
+    const len = le - ls;
+    let hh = Math.imul(h ^ len, 0x85ebca6b);
+    hh ^= hh >>> 15;
+    let slot = hh & msk;
+    let id = -1;
+    for (;;) {
+      const t = tab[slot];
+      if (t === 0) break;
+      const c = t - 1;
+      if (hHash[c] === hh && hLen[c] === len) {
+        const o = hStart[c];
+        let i = 0;
+        for (; i + 4 <= len; i += 4) if (dv.getInt32(o + i, true) !== dv.getInt32(ls + i, true)) break;
+        if (i + 4 > len) {
+          for (; i < len; i++) if (b[o + i] !== b[ls + i]) break;
+          if (i === len) {
+            id = c;
+            break;
+          }
+        }
+      }
+      slot = (slot + 1) & msk;
     }
-    if (c !== 0x72 && c !== 0x22 && c !== BS && c !== 0x74 && c !== 0x62 && c !== 0x66) return false;
-    p += 2;
+    if (id < 0) {
+      if (ni === hHash.length) {
+        nIds = ni;
+        growIds();
+        hHash = idHash;
+        hStart = idStart;
+        hLen = idLen;
+        hLine = idLine;
+      }
+      id = ni++;
+      hHash[id] = hh;
+      hStart[id] = ls;
+      hLen[id] = len;
+      hLine[id] = nOld < 0 ? nl : -1;
+      tab[slot] = id + 1;
+    } else if (pq >= 0 && hLine[id] >= 0) {
+      pq = hLine[id] + 1;
+    }
+    if (nl === lStart.length) {
+      nLines = nl;
+      growLines();
+      lStart = lineStart;
+      lEnd = lineEnd;
+      lId = ids;
+      lBare = bare;
+    }
+    lStart[nl] = ls;
+    lEnd[nl] = le;
+    lId[nl] = id;
+    lBare[nl] = isBare;
+    nl++;
+    if (isBare === 1) break;
+    ls = le;
+    h = 0;
   }
-  if (ls < e) addLine(ls, e, h, 1);
+  nLines = nl;
+  nIds = ni;
   return true;
 }
 
@@ -844,9 +983,9 @@ function solveCase(p) {
     mask = size - 1;
     nLines = 0;
     nIds = 0;
-    ok = cutLines(os, oe);
+    ok = cutLines(os, oe, -1);
     const n = nLines;
-    ok = ok && cutLines(ns, ne);
+    ok = ok && cutLines(ns, ne, n);
     if (ok) writePatch(n, nLines - n);
   }
   if (!ok) {
