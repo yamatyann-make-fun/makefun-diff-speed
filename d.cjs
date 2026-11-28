@@ -8,14 +8,13 @@
 //      keeping only the furthest x per diagonal per step in a flat Int32Array trace, then backtrack;
 //   4. write the makefun-diff/1 patch.
 //
-// Step 3 prunes points that provably cannot lie on the first path to reach both ends. LB(x, y) is a lower bound on
-// the edits any path needs from (x, y) to the end: every remaining line that never occurs in the other text's middle
-// must be deleted or inserted, and the remaining lines that do occur must still balance. LB is consistent (one edit
-// changes it by at most 1, a kept pair changes it by 0), so with any U >= D (D the true edit count) every point on the
-// true search's path to the end has d + LB <= D <= U. Dropping the other points only lowers values that are not on
-// that path, which never changes a choice made on the path (the kept candidate is unchanged and the other is only
-// lower), so the path found at step D is the reference's. If a guessed U is below D the pruned search dies out before
-// reaching the end (it can never reach it earlier than D), and we retry with a larger U.
+// Step 3 prunes points that provably cannot lie on the first path to reach both ends. h(x, y) is a lower bound on the
+// edits any path needs from (x, y) to the end (see chainBound). With any U >= D (D the true edit count) every point on
+// the reference's path has d + h <= D <= U, since that path is a shortest one. Dropping the other points only lowers
+// values that are not on that path (values only ever fall when points are dropped), which never changes a choice made
+// on the path: the candidate the reference keeps is unchanged and the other one can only be lower, so the same one
+// wins, the deletion included on a tie. So the path found at step D is the reference's. If a guessed U is below D the
+// pruned search dies out before reaching the end (it can never reach it earlier than D), and we retry with a larger U.
 
 const CONTEXT = 3;
 
@@ -37,34 +36,175 @@ function growTrace(need) {
  */
 function diffMiddle(A, a0, n, B, b0, m, nIds, out) {
   if (n === 0 || m === 0) return;
-  // Unique-line counts from each position to the end (lines whose id never occurs in the other side's middle).
-  const cntA = new Int32Array(nIds);
-  const cntB = new Int32Array(nIds);
-  for (let i = 0; i < n; i++) cntA[A[a0 + i]]++;
-  for (let j = 0; j < m; j++) cntB[B[b0 + j]]++;
-  const uA = new Int32Array(n + 1);
-  const uB = new Int32Array(m + 1);
-  for (let i = n - 1; i >= 0; i--) uA[i] = uA[i + 1] + (cntB[A[a0 + i]] === 0 ? 1 : 0);
-  for (let j = m - 1; j >= 0; j--) uB[j] = uB[j + 1] + (cntA[B[b0 + j]] === 0 ? 1 : 0);
-
-  const lb0 = lowerBound(uA, uB, n, m, 0, 0);
-  // First guess from the practice and generated sets (D is about 1.7 LB0 there); a low guess only costs a retry.
-  let U = Math.ceil(lb0 * 1.8) + 16;
+  const h0 = chainBound(A, a0, n, B, b0, m, nIds);
+  // First guess: on the generated sets D is 1.02 to 1.05 times h(0, 0); a low guess only costs a retry.
+  let U = h0 + (h0 >> 4) + 16;
   for (;;) {
-    const D = search(A, a0, n, B, b0, m, uA, uB, U);
+    const D = search(A, a0, n, B, b0, m, U);
     if (D >= 0) {
       backtrack(A, a0, n, B, b0, m, D, out);
       return;
     }
-    U = U + (U >> 2) + 16;
+    U = U + (U >> 3) + 16;
   }
 }
 
-function lowerBound(uA, uB, n, m, x, y) {
-  const ua = uA[x];
-  const ub = uB[y];
-  const bal = n - x - ua - (m - y - ub);
-  return ua + ub + (bal < 0 ? -bal : bal);
+// ------------------------------------------------------------------------------------------------ the bound h
+//
+// Lines of the middle fall in three kinds: unique to one side (their id is absent from the other side's middle),
+// pairs (their id occurs exactly once on each side) and repeated (every other line). Take any path from P = (x, y)
+// to the end and r the first pair it keeps (or the end itself). Between P and r it keeps no pair, so in the box
+// A[x, i_r) x B[y, j_r) every unique and every pair line is deleted or inserted, and the repeated lines can only be
+// kept among themselves, leaving at least |repeated old - repeated new| of them. From r on the path costs at least
+// fb(r), the same bound taken from just after r. So
+//
+//   h(P) = min over pairs r with i_r >= x, j_r >= y (and the end) of  X(x..i_r) + Y(y..j_r) + |w(P, r)| + fb(r)
+//
+// with X, Y the unique-or-pair counts and w the repeated balance of the box. Every relaxation below takes a minimum
+// over more candidates or replaces min |a| by max(min a, min -a), so each only lowers h and keeps it a lower bound:
+// fb(q) drops nothing but the two-sided |w| (a Fenwick tree over j gives the pairs after q in both coordinates), and
+// h(P) drops one of the two coordinate conditions (and takes the larger of the two results).
+
+const BIG = 0x3fffffff;
+let XA = new Int32Array(1 << 16);
+let RA = new Int32Array(1 << 16);
+let XB = new Int32Array(1 << 16);
+let RB = new Int32Array(1 << 16);
+let SPi = new Int32Array(1 << 16);
+let SMi = new Int32Array(1 << 16);
+let SPj = new Int32Array(1 << 16);
+let SMj = new Int32Array(1 << 16);
+let fen1 = new Int32Array(1 << 16);
+let fen2 = new Int32Array(1 << 16);
+let cntA = new Int32Array(1 << 16);
+let cntB = new Int32Array(1 << 16);
+let posB = new Int32Array(1 << 16);
+
+function room(arr, size) {
+  if (arr.length >= size) return arr;
+  let s = arr.length;
+  while (s < size) s *= 2;
+  return new Int32Array(s);
+}
+
+/** Builds the arrays h reads for A[a0, a0+n) into B[b0, b0+m); returns h(0, 0). */
+function chainBound(A, a0, n, B, b0, m, nIds) {
+  cntA = room(cntA, nIds);
+  cntB = room(cntB, nIds);
+  posB = room(posB, nIds);
+  cntA.fill(0, 0, nIds);
+  cntB.fill(0, 0, nIds);
+  for (let i = 0; i < n; i++) cntA[A[a0 + i]]++;
+  for (let j = 0; j < m; j++) {
+    const v = B[b0 + j];
+    cntB[v]++;
+    posB[v] = j;
+  }
+  XA = room(XA, n + 1);
+  RA = room(RA, n + 1);
+  XB = room(XB, m + 1);
+  RB = room(RB, m + 1);
+  XA[0] = 0;
+  RA[0] = 0;
+  for (let i = 0; i < n; i++) {
+    const v = A[a0 + i];
+    const cb = cntB[v];
+    if (cb === 0 || (cb === 1 && cntA[v] === 1)) {
+      XA[i + 1] = XA[i] + 1;
+      RA[i + 1] = RA[i];
+    } else {
+      XA[i + 1] = XA[i];
+      RA[i + 1] = RA[i] + 1;
+    }
+  }
+  XB[0] = 0;
+  RB[0] = 0;
+  for (let j = 0; j < m; j++) {
+    const v = B[b0 + j];
+    const ca = cntA[v];
+    if (ca === 0 || (ca === 1 && cntB[v] === 1)) {
+      XB[j + 1] = XB[j] + 1;
+      RB[j + 1] = RB[j];
+    } else {
+      XB[j + 1] = XB[j];
+      RB[j + 1] = RB[j] + 1;
+    }
+  }
+  SPi = room(SPi, n + 1);
+  SMi = room(SMi, n + 1);
+  SPj = room(SPj, m + 1);
+  SMj = room(SMj, m + 1);
+  SPi.fill(BIG, 0, n + 1);
+  SMi.fill(BIG, 0, n + 1);
+  SPj.fill(BIG, 0, m + 1);
+  SMj.fill(BIG, 0, m + 1);
+  // Fenwick trees over j for suffix minima: j is stored at position m - j + 1 (1 .. m + 1).
+  fen1 = room(fen1, m + 2);
+  fen2 = room(fen2, m + 2);
+  fen1.fill(BIG, 0, m + 2);
+  fen2.fill(BIG, 0, m + 2);
+  const top = m + 1;
+  // The end, (n, m), with fb = 0.
+  const sEnd = XA[n] + XB[m];
+  const vEnd = RA[n] - RB[m];
+  fenPut(m - m + 1, top, sEnd + vEnd, sEnd - vEnd);
+  SPi[n] = sEnd + vEnd;
+  SMi[n] = sEnd - vEnd;
+  SPj[m] = sEnd + vEnd;
+  SMj[m] = sEnd - vEnd;
+  // The pairs, in decreasing i.
+  for (let i = n - 1; i >= 0; i--) {
+    const v = A[a0 + i];
+    if (cntA[v] !== 1 || cntB[v] !== 1) continue;
+    const j = posB[v];
+    // fb: from just after the pair, over the pairs after it in both coordinates.
+    const u = RA[i + 1] - RB[j + 1];
+    let a = BIG;
+    let b = BIG;
+    for (let t = m - j; t > 0; t -= t & -t) {
+      if (fen1[t] < a) a = fen1[t];
+      if (fen2[t] < b) b = fen2[t];
+    }
+    const p1 = a - u;
+    const p2 = b + u;
+    const fb = -XA[i + 1] - XB[j + 1] + (p1 > p2 ? p1 : p2);
+    const sv = XA[i] + XB[j] + fb;
+    const w = RA[i] - RB[j];
+    fenPut(m - j + 1, top, sv + w, sv - w);
+    if (sv + w < SPi[i]) SPi[i] = sv + w;
+    if (sv - w < SMi[i]) SMi[i] = sv - w;
+    if (sv + w < SPj[j]) SPj[j] = sv + w;
+    if (sv - w < SMj[j]) SMj[j] = sv - w;
+  }
+  for (let x = n - 1; x >= 0; x--) {
+    if (SPi[x + 1] < SPi[x]) SPi[x] = SPi[x + 1];
+    if (SMi[x + 1] < SMi[x]) SMi[x] = SMi[x + 1];
+  }
+  for (let y = m - 1; y >= 0; y--) {
+    if (SPj[y + 1] < SPj[y]) SPj[y] = SPj[y + 1];
+    if (SMj[y + 1] < SMj[y]) SMj[y] = SMj[y + 1];
+  }
+  return bound(0, 0);
+}
+
+function fenPut(pos, top, v1, v2) {
+  for (let t = pos; t <= top; t += t & -t) {
+    if (v1 < fen1[t]) fen1[t] = v1;
+    if (v2 < fen2[t]) fen2[t] = v2;
+  }
+}
+
+/** h(x, y): a lower bound on the edits from (x, y) to the end. */
+function bound(x, y) {
+  const u = RA[x] - RB[y];
+  let a = SPi[x] - u;
+  let b = SMi[x] + u;
+  if (b > a) a = b;
+  b = SPj[y] - u;
+  if (b > a) a = b;
+  b = SMj[y] + u;
+  if (b > a) a = b;
+  return a - XA[x] - XB[y];
 }
 
 // Per step d: the first diagonal stored, the last, and where its values start in `trace`.
@@ -87,7 +227,7 @@ function growSteps(need) {
 }
 
 /** The pruned greedy search with bound U; returns the step at which it reaches (n, m), or -1 if it dies out. */
-function search(A, a0, n, B, b0, m, uA, uB, U) {
+function search(A, a0, n, B, b0, m, U) {
   const delta = n - m;
   // d = 0: diagonal 0, the snake from (0, 0).
   let x = 0;
@@ -150,10 +290,7 @@ function search(A, a0, n, B, b0, m, uA, uB, U) {
         return d;
       }
       // Prune: a point whose bound already exceeds U lies on no path that reaches the end within U edits.
-      const ua = uA[xx];
-      const ub = uB[yy];
-      const bal = n - xx - ua - (m - yy - ub);
-      if (ua + ub + (bal < 0 ? -bal : bal) > slack) {
+      if (bound(xx, yy) > slack) {
         trace[idx] = -1;
         continue;
       }
@@ -484,13 +621,10 @@ function sameBytes(s, t, len) {
   return true;
 }
 
-/** The id of the line buf[s, e), interning it when new. */
-function intern(s, e) {
+/** The id of the line buf[s, e), its bytes hashed to h, interning it when new. */
+function intern(s, e, h) {
   const len = e - s;
-  let h = len | 0;
-  let i = s;
-  for (; i + 4 <= e; i += 4) h = Math.imul(h ^ view.getInt32(i, true), 0x9e3779b1);
-  for (; i < e; i++) h = Math.imul(h ^ buf[i], 0x01000193);
+  h = Math.imul(h ^ len, 0x85ebca6b);
   h ^= h >>> 15;
   let slot = h & mask;
   for (;;) {
@@ -509,45 +643,58 @@ function intern(s, e) {
   return id;
 }
 
+function addLine(s, e, h, isBare) {
+  if (nLines === lineStart.length) growLines();
+  lineStart[nLines] = s;
+  lineEnd[nLines] = e;
+  ids[nLines] = intern(s, e, h);
+  bare[nLines] = isBare;
+  nLines++;
+}
+
 /**
- * Cuts the escaped string buf[s, e) into lines (appended at nLines) and interns them. Returns false when the string
- * holds a non-canonical escape (JSON.stringify would have written it otherwise).
+ * Cuts the escaped string buf[s, e) into lines (appended at nLines) and interns them, in one pass that hashes each
+ * line while it looks for escapes four bytes at a time. The hash only depends on a line's bytes: words are taken from
+ * the line's start and from just after each escape, and the escapes' own bytes are hashed one by one. Returns false
+ * when the string holds a non-canonical escape (JSON.stringify would have written it otherwise).
  */
 function cutLines(s, e) {
   let ls = s;
   let p = s;
+  let h = 0;
   for (;;) {
-    let q = buf.indexOf(BS, p);
-    if (q < 0 || q >= e) break;
-    const c = buf[q + 1];
+    while (p + 4 <= e) {
+      const w = view.getInt32(p, true);
+      const t = w ^ 0x5c5c5c5c;
+      if (((t - 0x01010101) & ~t & 0x80808080) !== 0) break; // a backslash in this word
+      h = Math.imul(h ^ w, 0x9e3779b1);
+      p += 4;
+    }
+    while (p < e && buf[p] !== BS) {
+      h = Math.imul(h ^ buf[p], 0x01000193);
+      p++;
+    }
+    if (p >= e) break;
+    const c = buf[p + 1];
+    h = Math.imul(Math.imul(h ^ BS, 0x01000193) ^ c, 0x01000193);
     if (c === 0x6e) {
-      // \n: the line ends after it.
-      if (nLines === lineStart.length) growLines();
-      lineStart[nLines] = ls;
-      lineEnd[nLines] = q + 2;
-      ids[nLines] = intern(ls, q + 2);
-      bare[nLines] = 0;
-      nLines++;
-      ls = q + 2;
-      p = ls;
+      // A newline escape: the line ends after it.
+      p += 2;
+      addLine(ls, p, h, 0);
+      ls = p;
+      h = 0;
       continue;
     }
     if (c === 0x75) {
-      if (!canonicalU(q + 2)) return false;
-      p = q + 6;
+      if (!canonicalU(p + 2)) return false;
+      for (let k = p + 2; k < p + 6; k++) h = Math.imul(h ^ buf[k], 0x01000193);
+      p += 6;
       continue;
     }
     if (c !== 0x72 && c !== 0x22 && c !== BS && c !== 0x74 && c !== 0x62 && c !== 0x66) return false;
-    p = q + 2;
+    p += 2;
   }
-  if (ls < e) {
-    if (nLines === lineStart.length) growLines();
-    lineStart[nLines] = ls;
-    lineEnd[nLines] = e;
-    ids[nLines] = intern(ls, e);
-    bare[nLines] = 1;
-    nLines++;
-  }
+  if (ls < e) addLine(ls, e, h, 1);
   return true;
 }
 
