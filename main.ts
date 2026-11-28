@@ -1,1 +1,1 @@
-require("./d.cjs").mainWasm();
+require("./m.cjs").main();
