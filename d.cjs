@@ -513,14 +513,23 @@ let buf; // the input bytes
 let view; // a DataView over them
 
 /** The end (index of the closing quote) of the JSON string whose first content byte is at s. */
+// Thrown when a value runs past the bytes read so far (the WebAssembly mode reads its input a window at a time).
+const MORE = { more: true };
+
 function stringEnd(s) {
   let q = buf.indexOf(QUOTE, s);
   for (;;) {
+    if (q < 0) throw MORE;
     let b = q - 1;
     while (b >= s && buf[b] === BS) b--;
     if (((q - 1 - b) & 1) === 0) return q;
     q = buf.indexOf(QUOTE, q + 1);
   }
+}
+
+function edge(p) {
+  if (p >= buf.length) throw MORE;
+  return p;
 }
 
 function skipWs(p) {
@@ -539,7 +548,7 @@ function skipValue(p) {
   if (c === 0x7b || c === 0x5b) {
     let depth = 0;
     for (;;) {
-      const d = buf[p];
+      const d = buf[edge(p)];
       if (d === QUOTE) {
         p = stringEnd(p + 1) + 1;
         continue;
@@ -565,21 +574,21 @@ function skipValue(p) {
  * value (or -1 to have it skipped). Returns the position after the object.
  */
 function walkObject(p, onKey) {
-  p = skipWs(p);
+  p = edge(skipWs(p));
   if (buf[p] !== 0x7b) throw new Error('object expected');
-  p = skipWs(p + 1);
+  p = edge(skipWs(p + 1));
   if (buf[p] === 0x7d) return p + 1;
   for (;;) {
-    p = skipWs(p);
+    p = edge(skipWs(p));
     const ks = p + 1;
     const ke = stringEnd(ks);
     const key = buf.latin1Slice(ks, ke);
-    p = skipWs(ke + 1);
+    p = edge(skipWs(ke + 1));
     if (buf[p] !== 0x3a) throw new Error('colon expected');
-    p = skipWs(p + 1);
+    p = edge(skipWs(p + 1));
     let after = onKey(key, p);
     if (after < 0) after = skipValue(p);
-    p = skipWs(after);
+    p = edge(skipWs(after));
     if (buf[p] === 0x2c) {
       p++;
       continue;
@@ -1034,79 +1043,77 @@ function mainWasm() {
   const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
   const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
   const PAGE = 65536;
-  const IN = 4096;
+  const CHUNK = 1 << 20;
+  const align = (v) => (v + 7) & ~7;
   const fd = fs.openSync(inDir + '/cases.json', 'r');
   const size = fs.fstatSync(fd).size;
-  const mem = new WebAssembly.Memory({ initial: Math.ceil((IN + size + 16) / PAGE) });
-  {
-    const into = new Uint8Array(mem.buffer, IN, size);
+  // Memory: the header, the input window (read a chunk at a time, slid back to its start as cases are done, so only
+  // about one case's bytes are ever resident), one answer's output, then the work arrays. Pages are only made
+  // resident when first touched, so each region is sized for the worst case and costs only what it uses.
+  const IN = 4096;
+  const OUT = align(IN + size + CHUNK + 16);
+  const WORK = align(OUT + 4 * size + 65536);
+  const mem = new WebAssembly.Memory({ initial: Math.ceil(WORK / PAGE) + 1 });
+  const kernels = new WebAssembly.Instance(new WebAssembly.Module(compile(FUNCS, 1)), { e: { m: mem } }).exports;
+  let i32 = new Int32Array(mem.buffer, 0, 1024);
+  let winLen = 0; // valid bytes at IN
+  let fileOff = 0; // the file offset of the byte at IN + winLen
+  const view = () => {
+    buf = Buffer.from(mem.buffer, 0, IN + winLen);
+  };
+  const readMore = () => {
+    if (fileOff >= size) return false;
+    const want = Math.min(CHUNK, size - fileOff);
+    const into = new Uint8Array(mem.buffer, IN + winLen, want);
     let got = 0;
-    while (got < size) {
-      const r = fs.readSync(fd, into, got, size - got, got);
+    while (got < want) {
+      const r = fs.readSync(fd, into, got, want - got, fileOff + got);
       if (r <= 0) throw new Error('short read');
       got += r;
     }
-    fs.closeSync(fd);
-  }
-  const kernels = new WebAssembly.Instance(new WebAssembly.Module(compile(FUNCS, 1)), { e: { m: mem } }).exports;
-  buf = Buffer.from(mem.buffer, 0, IN + size);
+    winLen += want;
+    fileOff += want;
+    view();
+    return true;
+  };
+  /** Moves the bytes from p on to the window's start; returns p's new place. */
+  const slide = (p) => {
+    const keep = IN + winLen - p;
+    if (p > IN && keep > 0) new Uint8Array(mem.buffer).copyWithin(IN, p, p + keep);
+    winLen = keep;
+    view();
+    return IN;
+  };
+  /** f(p) at p, reading more of the input (and sliding the window back to p) until it no longer runs out. */
+  const parse = (p, f) => {
+    for (;;) {
+      try {
+        return { p, end: f(p) };
+      } catch (err) {
+        if (err !== MORE) throw err;
+        p = slide(p);
+        if (!readMore()) throw new Error('cases.json ends early');
+      }
+    }
+  };
 
-  // The cases: where each one's input object and its two strings are.
-  const cases = [];
-  let p = skipWs(IN);
-  if (buf[p] !== 0x5b) throw new Error('array expected');
-  p = skipWs(p + 1);
-  let maxBytes = 0;
-  while (p < IN + size && buf[p] !== 0x5d) {
-    p = walkObject(p, (key, v) => {
-      if (key !== 'input') return -1;
-      const c = { p: v, after: 0, os: -1, oe: -1, ns: -1, ne: -1 };
-      c.after = walkObject(v, (k2, v2) => {
-        if ((k2 !== 'old' && k2 !== 'new') || buf[v2] !== QUOTE) return -1;
-        const e = stringEnd(v2 + 1);
-        if (k2 === 'old') {
-          c.os = v2 + 1;
-          c.oe = e;
-        } else {
-          c.ns = v2 + 1;
-          c.ne = e;
-        }
-        return e + 1;
-      });
-      cases.push(c);
-      if (c.oe - c.os + c.ne - c.ns > maxBytes) maxBytes = c.oe - c.os + c.ne - c.ns;
-      return c.after;
-    });
-    p = skipWs(p);
-    if (buf[p] === 0x2c) p = skipWs(p + 1);
-  }
-
-  // The output region after the input, then the work arrays.
-  const align = (v) => (v + 7) & ~7;
-  const OUT = align(IN + size + 8);
-  const outCap = 4 * size + 65536;
-  const WORK = align(OUT + outCap);
   let capL = 0;
-  let trCap = 1 << 22;
+  let trCap = 1 << 21;
   let tabSize = 0;
-  let i32 = null;
   const layout = (lines) => {
     capL = lines;
     tabSize = 1 << 12;
     while (tabSize < 2 * capL) tabSize *= 2;
     let a = WORK;
+    const perLine = 4 + 4 + 3 + 10 + 3 + 3 + 4 + 8;
+    const top = a + 4 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536;
+    if (top > mem.buffer.byteLength) mem.grow(Math.ceil((top - mem.buffer.byteLength) / PAGE));
+    i32 = new Int32Array(mem.buffer, 0, 1024);
+    view();
     const take = (slot, count) => {
       i32[slot >> 2] = a;
       a = align(a + 4 * count);
     };
-    const need = (top) => {
-      if (top > mem.buffer.byteLength) mem.grow(Math.ceil((top - mem.buffer.byteLength) / PAGE));
-      buf = Buffer.from(mem.buffer);
-      i32 = new Int32Array(mem.buffer, 0, 1024);
-    };
-    // Room first (the arrays below), then the bases.
-    const perLine = 4 + 4 + 3 + 8 + 2 + 3 + 4 + 3 + 16;
-    need(WORK + 8 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536);
     i32[H.MASK >> 2] = tabSize - 1;
     i32[H.CAPL >> 2] = capL;
     i32[H.CAPI >> 2] = capL;
@@ -1119,28 +1126,61 @@ function mainWasm() {
     take(H.CH, 4 * (capL + 4));
     take(H.TR, trCap);
   };
-  layout((maxBytes >> 4) + 4096);
+  layout(4096);
 
-  let op = OUT;
-  buf[op++] = 0x5b;
-  for (let ci = 0; ci < cases.length; ci++) {
-    const c = cases[ci];
-    if (ci > 0) buf[op++] = 0x2c;
+  const ofd = fs.openSync(outDir + '/answers.json', 'w');
+  readMore();
+  let p = parse(IN, (q) => edge(skipWs(q))).end;
+  if (buf[p] !== 0x5b) throw new Error('array expected');
+  p = parse(p + 1, (q) => edge(skipWs(q))).end;
+  let lead = 0x5b; // the byte written before the next answer: [ then ,
+  let any = false;
+  while (buf[p] !== 0x5d) {
+    // One case, {"id": ..., "input": {...}}, wholly in the window.
+    const c = { p: 0, after: 0, os: -1, oe: -1, ns: -1, ne: -1 };
+    const r = parse(p, (q) =>
+      walkObject(q, (key, v) => {
+        if (key !== 'input') return -1;
+        c.p = v;
+        c.os = -1;
+        c.ns = -1;
+        c.after = walkObject(v, (k2, v2) => {
+          if ((k2 !== 'old' && k2 !== 'new') || buf[v2] !== QUOTE) return -1;
+          const e = stringEnd(v2 + 1);
+          if (k2 === 'old') {
+            c.os = v2 + 1;
+            c.oe = e;
+          } else {
+            c.ns = v2 + 1;
+            c.ne = e;
+          }
+          return e + 1;
+        });
+        return c.after;
+      }),
+    );
+    const caseEnd = r.end;
+    let op = OUT;
+    const mb = Buffer.from(mem.buffer);
+    mb[op++] = lead;
+    lead = 0x2c;
     let ok = c.os >= 0 && c.ns >= 0;
+    // A first guess at the lines (escaped lines here run about 40 bytes); too few only costs a retry.
+    let guess = ((c.oe - c.os + c.ne - c.ns) / 24 + 1024) | 0;
     while (ok) {
+      if (guess > capL) layout(guess);
       // Fresh line ids for this case: nothing carries over from the case before.
-      buf.fill(0, i32[H.TAB >> 2], i32[H.TAB >> 2] + 4 * tabSize);
+      new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
       i32[H.NLINES >> 2] = 0;
       i32[H.NIDS >> 2] = 0;
-      let r = kernels.cut(c.os, c.oe, -1);
+      let rc = kernels.cut(c.os, c.oe, -1);
       const n = i32[H.NLINES >> 2];
-      if (r === 1) r = kernels.cut(c.ns, c.ne, n);
-      if (r === -1) {
-        // More lines than the guess: room for the most there can be, and again.
-        layout(((c.oe - c.os + c.ne - c.ns) >> 1) + 8);
+      if (rc === 1) rc = kernels.cut(c.ns, c.ne, n);
+      if (rc === -1) {
+        guess = Math.min(2 * capL, ((c.oe - c.os + c.ne - c.ns) >> 1) + 8);
         continue;
       }
-      if (r === 0) {
+      if (rc === 0) {
         ok = false;
         break;
       }
@@ -1170,11 +1210,21 @@ function mainWasm() {
     }
     if (!ok) {
       const answer = JSON.stringify(diffPatchString(JSON.parse(buf.toString('utf8', c.p, c.after))));
-      op += buf.write(answer, op);
+      op += Buffer.from(mem.buffer).write(answer, op);
     }
+    any = true;
+    p = parse(caseEnd, (q) => {
+      q = edge(skipWs(q));
+      if (buf[q] === 0x2c) q = edge(skipWs(q + 1));
+      return q;
+    }).end;
+    const ob = Buffer.from(mem.buffer);
+    if (buf[p] === 0x5d) ob[op++] = 0x5d;
+    fs.writeSync(ofd, ob, OUT, op - OUT);
   }
-  buf[op++] = 0x5d;
-  fs.writeFileSync(outDir + '/answers.json', buf.subarray(OUT, op));
+  if (!any) fs.writeSync(ofd, '[]');
+  fs.closeSync(ofd);
+  fs.closeSync(fd);
 }
 
 module.exports = { diffPatchString, keptSegments, planPatch, main, mainWasm };
