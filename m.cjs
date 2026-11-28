@@ -1,7 +1,7 @@
 'use strict';
 // makefun-diff-speed's driver (main.ts runs main()): the WebAssembly mode.
 //
-// The same steps as the raw-bytes mode, run by the kernels of k.cjs compiled by w.cjs: the input is read straight
+// The same steps as the raw-bytes mode, run by the kernels of k.cjs compiled by w.cjs (ahead of time, into b.cjs): the input is read straight
 // into the module's memory, the JSON is walked here, and each case's patch is written by the kernels into the output
 // region, which is then written out as it stands. A case with a non-canonical escape takes the string mode (d.cjs,
 // loaded only then).
@@ -12,12 +12,12 @@ let buf;
 
 function main() {
   const fs = require('node:fs');
-  const { compile } = require('./w.cjs');
-  const { H, FUNCS } = require('./k.cjs');
+  // The kernels' bytes, generated from k.cjs by w.cjs (node gen.cjs builds b.cjs).
+  const { H, B } = require('./b.cjs');
   const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
   const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
   const PAGE = 65536;
-  const CHUNK = 1 << 20;
+  const CHUNK = 1 << 19;
   const BEAM = 24;
   const align = (v) => (v + 7) & ~7;
   const fd = fs.openSync(inDir + '/cases.json', 'r');
@@ -29,7 +29,7 @@ function main() {
   const OUT = align(IN + size + CHUNK + 16);
   const WORK = align(OUT + 4 * size + 65536);
   const mem = new WebAssembly.Memory({ initial: Math.ceil(WORK / PAGE) + 1 });
-  const kernels = new WebAssembly.Instance(new WebAssembly.Module(compile(FUNCS, 1)), { e: { m: mem } }).exports;
+  const kernels = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(B, 'base64')), { e: { m: mem } }).exports;
   let i32 = new Int32Array(mem.buffer, 0, 1024);
   let winLen = 0; // valid bytes at IN
   let fileOff = 0; // the file offset of the byte at IN + winLen
@@ -76,11 +76,14 @@ function main() {
   let capL = 0;
   let trCap = 1 << 21;
   let tabSize = 0;
-  let gen = 0; // the stamp of the hash table's slots in use (see cut in k.cjs)
   const layout = (lines) => {
-    capL = Math.min(lines, (1 << 21) - 16);
+    // Room for a power of two lines, so that cases of about one size share one layout (and its pages).
+    capL = 1 << 12;
+    while (capL < lines) capL *= 2;
+    capL = Math.min(capL, (1 << 21) - 16);
+    // The table holds at most half its slots in use (CAPI); more ids than that is a retry with more room.
     tabSize = 1 << 12;
-    while (tabSize < 2 * capL) tabSize *= 2;
+    while (tabSize < capL) tabSize *= 2;
     let a = WORK;
     const perLine = 4 + 4 + 3 + 10 + 3 + 3 + 4 + 2 + 8;
     const top = a + 4 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536;
@@ -93,17 +96,25 @@ function main() {
     };
     i32[H.MASK >> 2] = tabSize - 1;
     i32[H.CAPL >> 2] = capL;
-    i32[H.CAPI >> 2] = capL;
+    i32[H.CAPI >> 2] = tabSize >> 1;
     i32[H.TRCAP >> 2] = trCap;
-    take(H.TAB, tabSize);
-    new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
-    gen = 0;
-    for (const s of [H.LS, H.LE, H.ID, H.BR, H.IH, H.IST, H.ILN, H.ILI, H.CA, H.CB, H.PB]) take(s, capL + 2);
-    for (const s of [H.XA, H.RA, H.XB, H.RB, H.SPI, H.SMI, H.SPJ, H.SMJ, H.F1, H.F2]) take(s, capL + 4);
+    // The lines (live until the patch is written), then the steps and the script.
+    for (const s of [H.LS, H.LE, H.ID, H.BR]) take(s, capL + 2);
     for (const s of [H.LO, H.HI, H.AT]) take(s, capL + 8);
     take(H.SEG, 3 * (capL + 4));
     take(H.CH, 4 * (capL + 4));
+    // The hash table and the ids' records live only while the lines are cut (the table is cleared for each case);
+    // the bound's and the search's arrays come after the cut, so they share the same room (fewer pages touched).
+    const shared = a;
+    take(H.TAB, tabSize);
+    for (const s of [H.IH, H.IST, H.ILN, H.ILI]) take(s, capL + 2);
+    const cutEnd = a;
+    a = shared;
+    for (const s of [H.CA, H.CB, H.PB]) take(s, capL + 2);
+    for (const s of [H.XA, H.XB, H.SPI, H.SMI, H.SPJ, H.SMJ, H.F1, H.F2]) take(s, capL + 4);
     take(H.FS, 2 * capL + 8);
+    if (a < cutEnd) a = cutEnd;
+    // The trace last: it alone grows (layout again with the same lines), and nothing before it moves.
     take(H.TR, trCap);
   };
   layout(4096);
@@ -140,7 +151,10 @@ function main() {
       }),
     );
     const caseEnd = r.end;
-    let op = OUT;
+    // The answer is written just past the window's bytes (pages the window uses anyway), and out before more input
+    // is read; the room up to WORK holds any answer (at most four bytes per input byte).
+    const op0 = align(IN + winLen + 64);
+    let op = op0;
     const mb = Buffer.from(mem.buffer);
     mb[op++] = lead;
     lead = 0x2c;
@@ -149,12 +163,10 @@ function main() {
     let guess = ((c.oe - c.os + c.ne - c.ns) / 24 + 1024) | 0;
     while (ok) {
       if (guess > capL) layout(guess);
-      // Fresh line ids for this case: nothing carries over from the case before (a new stamp empties the table).
-      if (++gen === 2048) {
-        new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
-        gen = 1;
-      }
-      i32[H.GEN >> 2] = gen;
+      // Fresh line ids for this case: nothing carries over from the case before (the table shares its room with
+      // the last case's bound, so it is cleared).
+      new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
+      i32[H.GEN >> 2] = 1;
       i32[H.NLINES >> 2] = 0;
       i32[H.NIDS >> 2] = 0;
       let rc = kernels.cut(c.os, c.oe, -1);
@@ -210,16 +222,14 @@ function main() {
       op += Buffer.from(mem.buffer).write(answer, op);
     }
     any = true;
+    fs.writeSync(ofd, Buffer.from(mem.buffer), op0, op - op0);
     p = parse(caseEnd, (q) => {
       q = edge(skipWs(q));
       if (buf[q] === 0x2c) q = edge(skipWs(q + 1));
       return q;
     }).end;
-    const ob = Buffer.from(mem.buffer);
-    if (buf[p] === 0x5d) ob[op++] = 0x5d;
-    fs.writeSync(ofd, ob, OUT, op - OUT);
   }
-  if (!any) fs.writeSync(ofd, '[]');
+  fs.writeSync(ofd, any ? ']' : '[]');
   fs.closeSync(ofd);
   fs.closeSync(fd);
 }

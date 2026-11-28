@@ -244,25 +244,25 @@ const prep = {
       ['store', 'cv', ['+', ['load', 'cv'], 1]],
       st('pb', 'v', 'j'),
     ]],
-    // X: unique-or-pair lines before each position; R: repeated lines before it.
-    st('xa', 0, 0), st('ra', 0, 0),
+    // X: unique-or-pair lines before each position (the repeated lines before it are the rest, i - X).
+    st('xa', 0, 0),
     ['for', [set('i', 0)], ['<', 'i', 'nn'], [inc('i')], [
       set('v', ld('lid', ['+', 'a0', 'i'])),
       set('cv', ld('cb', 'v')),
       ['if', ['||', ['==', 'cv', 0], ['&&', ['==', 'cv', 1], ['==', ld('ca', 'v'), 1]]], [
-        st('xa', ['+', 'i', 1], ['+', ld('xa', 'i'), 1]), st('ra', ['+', 'i', 1], ld('ra', 'i')),
+        st('xa', ['+', 'i', 1], ['+', ld('xa', 'i'), 1]),
       ], [
-        st('xa', ['+', 'i', 1], ld('xa', 'i')), st('ra', ['+', 'i', 1], ['+', ld('ra', 'i'), 1]),
+        st('xa', ['+', 'i', 1], ld('xa', 'i')),
       ]],
     ]],
-    st('xb', 0, 0), st('rb', 0, 0),
+    st('xb', 0, 0),
     ['for', [set('j', 0)], ['<', 'j', 'mm'], [inc('j')], [
       set('v', ld('lid', ['+', 'b0', 'j'])),
       set('cv', ld('ca', 'v')),
       ['if', ['||', ['==', 'cv', 0], ['&&', ['==', 'cv', 1], ['==', ld('cb', 'v'), 1]]], [
-        st('xb', ['+', 'j', 1], ['+', ld('xb', 'j'), 1]), st('rb', ['+', 'j', 1], ld('rb', 'j')),
+        st('xb', ['+', 'j', 1], ['+', ld('xb', 'j'), 1]),
       ], [
-        st('xb', ['+', 'j', 1], ld('xb', 'j')), st('rb', ['+', 'j', 1], ['+', ld('rb', 'j'), 1]),
+        st('xb', ['+', 'j', 1], ld('xb', 'j')),
       ]],
     ]],
     // Suffix minima (filled with BIG) and the Fenwick trees over j (position m - j + 1).
@@ -275,7 +275,7 @@ const prep = {
     ['fill', 'f1', 0x3f, ['<<', ['+', 'top', 1], 2]],
     ['fill', 'f2', 0x3f, ['<<', ['+', 'top', 1], 2]],
     set('sEnd', ['+', ld('xa', 'nn'), ld('xb', 'mm')]),
-    set('vEnd', ['-', ld('ra', 'nn'), ld('rb', 'mm')]),
+    set('vEnd', ['-', ['-', 'nn', ld('xa', 'nn')], ['-', 'mm', ld('xb', 'mm')]]),
     ['for', [set('t', 1)], ['<=', 't', 'top'], [set('t', ['+', 't', ['&', 't', ['-', 0, 't']]])], [
       ['if', ['<', ['+', 'sEnd', 'vEnd'], ld('f1', 't')], [st('f1', 't', ['+', 'sEnd', 'vEnd'])]],
       ['if', ['<', ['-', 'sEnd', 'vEnd'], ld('f2', 't')], [st('f2', 't', ['-', 'sEnd', 'vEnd'])]],
@@ -287,7 +287,7 @@ const prep = {
       set('v', ld('lid', ['+', 'a0', 'i'])),
       ['if', ['||', ['!=', ld('ca', 'v'), 1], ['!=', ld('cb', 'v'), 1]], [['continue']]],
       set('j', ld('pb', 'v')),
-      set('u', ['-', ld('ra', ['+', 'i', 1]), ld('rb', ['+', 'j', 1])]),
+      set('u', ['-', ['-', ['+', 'i', 1], ld('xa', ['+', 'i', 1])], ['-', ['+', 'j', 1], ld('xb', ['+', 'j', 1])]]),
       set('a', BIG),
       set('b', BIG),
       ['for', [set('t', ['-', 'mm', 'j'])], ['>', 't', 0], [set('t', ['-', 't', ['&', 't', ['-', 0, 't']]])], [
@@ -300,7 +300,7 @@ const prep = {
       set('p2', ['+', 'b', 'u']),
       set('fb', ['+', ['-', ['-', 0, ld('xa', ['+', 'i', 1])], ld('xb', ['+', 'j', 1])], ['?', ['>', 'p1', 'p2'], 'p1', 'p2']]),
       set('sv', ['+', ['+', ld('xa', 'i'), ld('xb', 'j')], 'fb']),
-      set('w', ['-', ld('ra', 'i'), ld('rb', 'j')]),
+      set('w', ['-', ['-', 'i', ld('xa', 'i')], ['-', 'j', ld('xb', 'j')]]),
       set('p1', ['+', 'sv', 'w']),
       set('p2', ['-', 'sv', 'w']),
       ['for', [set('t', ['+', ['-', 'mm', 'j'], 1])], ['<=', 't', 'top'], [set('t', ['+', 't', ['&', 't', ['-', 0, 't']]])], [
@@ -321,7 +321,7 @@ const prep = {
       ['if', ['<', ld('smj', ['+', 'j', 1]), ld('smj', 'j')], [st('smj', 'j', ld('smj', ['+', 'j', 1]))]],
     ]],
     // h(0, 0).
-    set('u', ['-', ld('ra', 0), ld('rb', 0)]),
+    set('u', ['-', ['-', 0, ld('xa', 0)], ['-', 0, ld('xb', 0)]]),
     set('q', ['-', ld('spi', 0), 'u']),
     set('x', ['+', ld('smi', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
     set('x', ['-', ld('spj', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
@@ -389,7 +389,7 @@ const makeSearch = (beam) => ({
           st('tr', 'idx', 'xx'), st('lo', 'd', 'kLo'), st('hi', 'd', 'kHi'), st('stp', 'd', 'base'),
           ['return', 'd'],
         ]],
-        set('u', ['-', ld('ra', 'xx'), ld('rb', 'yy')]),
+        set('u', ['-', ['-', 'xx', ld('xa', 'xx')], ['-', 'yy', ld('xb', 'yy')]]),
         set('h', ['-', ld('spi', 'xx'), 'u']),
         set('h2', ['+', ld('smi', 'xx'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
         set('h2', ['-', ld('spj', 'yy'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
