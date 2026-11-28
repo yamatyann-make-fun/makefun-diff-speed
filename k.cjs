@@ -336,7 +336,23 @@ const prep = {
     set('x', ['+', ld('smi', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
     set('x', ['-', ld('spj', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
     set('x', ['+', ld('smj', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
-    ['return', ['-', ['-', 'q', ld('xa', 0)], ld('xb', 0)]],
+    set('q', ['-', ['-', 'q', ld('xa', 0)], ld('xb', 0)]),
+    // For the search, the bound's terms are folded in place into per-x and per-y parts (rx = x - XA[x] repeated old
+    // lines before x, ry likewise): h(x, y) = max(SPI'[x] + XB'[y], SMI'[x] - y, SPJ'[y] - x, SMJ'[y] + XA'[x]) with
+    // SPI' = SPI - x, SMI' = SMI + x - 2 XA, XA' = x - 2 XA, XB' = y - 2 XB, SPJ' = SPJ + y - 2 XB, SMJ' = SMJ - y.
+    ['for', [set('i', 0)], ['<=', 'i', 'nn'], [inc('i')], [
+      st('spi', 'i', ['-', ld('spi', 'i'), 'i']),
+      set('x', ['-', 'i', ['<<', ld('xa', 'i'), 1]]),
+      st('smi', 'i', ['+', ld('smi', 'i'), 'x']),
+      st('xa', 'i', 'x'),
+    ]],
+    ['for', [set('j', 0)], ['<=', 'j', 'mm'], [inc('j')], [
+      set('x', ['-', 'j', ['<<', ld('xb', 'j'), 1]]),
+      st('spj', 'j', ['+', ld('spj', 'j'), 'x']),
+      st('smj', 'j', ['-', ld('smj', 'j'), 'j']),
+      st('xb', 'j', 'x'),
+    ]],
+    ['return', 'q'],
   ],
 };
 
@@ -405,12 +421,11 @@ const makeSearch = (beam, narrow) => ({
           trSt(narrow, 'idx', 'xx'), st('lo', 'd', 'kLo'), st('hi', 'd', 'kHi'), st('stp', 'd', 'base'),
           ['return', 'd'],
         ]],
-        set('u', ['-', ['-', 'xx', ld('xa', 'xx')], ['-', 'yy', ld('xb', 'yy')]]),
-        set('h', ['-', ld('spi', 'xx'), 'u']),
-        set('h2', ['+', ld('smi', 'xx'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
-        set('h2', ['-', ld('spj', 'yy'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
-        set('h2', ['+', ld('smj', 'yy'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
-        set('h', ['-', ['-', 'h', ld('xa', 'xx')], ld('xb', 'yy')]),
+        // The bound h(xx, yy) (see prep for the folded parts).
+        set('h', ['+', ld('spi', 'xx'), ld('xb', 'yy')]),
+        set('h2', ['-', ld('smi', 'xx'), 'yy']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
+        set('h2', ['-', ld('spj', 'yy'), 'xx']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
+        set('h2', ['+', ld('smj', 'yy'), ld('xa', 'xx')]), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
         ...(beam ? [
           trSt(narrow, 'idx', 'xx'),
           st('fs', ['-', 'idx', 'base'], 'h'),
