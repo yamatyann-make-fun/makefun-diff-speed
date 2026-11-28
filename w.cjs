@@ -20,6 +20,9 @@
 // 64-bit: locals named in locals64 are i64; ['c64', bigint], ['load64', addr, off?], ['wrap', e] (i32 of an i64),
 // ['ext', e] (an i32 zero-extended), and the i64 operators +64 -64 *64 &64 |64 ^64 <<64 >>>64 ==64 !=64 (the
 // comparisons give an i32), ['eqz64', e], ['ctz64', e].
+//
+// SIMD: locals named in locals128 are v128; ['v128load', addr, off?], ['splat8', e] (i8x16 of an i32's low byte),
+// ['eq8', a, b] (i8x16 lanes equal), ['bitmask8', v] (an i32 of the lanes' top bits); and ['ctz', e] for an i32.
 
 const BIN = {
   '+': 0x6a, '-': 0x6b, '*': 0x6c, '/u': 0x6e, '%u': 0x70, '&': 0x71, '|': 0x72, '^': 0x73, '<<': 0x74, '>>': 0x75,
@@ -78,7 +81,7 @@ function section(out, id, body) {
 function compileFunction(f, index) {
   const names = new Map();
   for (const p of f.params) names.set(p, names.size);
-  for (const l of [...(f.locals || []), ...(f.locals64 || [])]) {
+  for (const l of [...(f.locals || []), ...(f.locals64 || []), ...(f.locals128 || [])]) {
     if (names.has(l)) throw new Error(`${f.name}: ${l} declared twice`);
     names.set(l, names.size);
   }
@@ -174,6 +177,28 @@ function compileFunction(f, index) {
       case '!':
         expr(e[1]);
         code.push(0x45);
+        return;
+      case 'v128load':
+        expr(e[1]);
+        code.push(0xfd, 0x00);
+        memarg(0, e[2]);
+        return;
+      case 'splat8':
+        expr(e[1]);
+        code.push(0xfd, 0x0f);
+        return;
+      case 'eq8':
+        expr(e[1]);
+        expr(e[2]);
+        code.push(0xfd, 0x23);
+        return;
+      case 'bitmask8':
+        expr(e[1]);
+        code.push(0xfd, 0x64);
+        return;
+      case 'ctz':
+        expr(e[1]);
+        code.push(0x68);
         return;
       case 'c64':
         code.push(0x42);
@@ -333,7 +358,8 @@ function compileFunction(f, index) {
   const body = [];
   const nLocals = (f.locals || []).length;
   const nLocals64 = (f.locals64 || []).length;
-  uleb(body, (nLocals > 0 ? 1 : 0) + (nLocals64 > 0 ? 1 : 0));
+  const nLocals128 = (f.locals128 || []).length;
+  uleb(body, (nLocals > 0 ? 1 : 0) + (nLocals64 > 0 ? 1 : 0) + (nLocals128 > 0 ? 1 : 0));
   if (nLocals > 0) {
     uleb(body, nLocals);
     body.push(0x7f);
@@ -341,6 +367,10 @@ function compileFunction(f, index) {
   if (nLocals64 > 0) {
     uleb(body, nLocals64);
     body.push(0x7e);
+  }
+  if (nLocals128 > 0) {
+    uleb(body, nLocals128);
+    body.push(0x7b);
   }
   for (const b of code) body.push(b);
   return body;

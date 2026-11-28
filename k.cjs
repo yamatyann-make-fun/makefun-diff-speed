@@ -52,31 +52,31 @@ const canonU = {
 // (gen << 21) | (id + 1), and only a slot stamped with this case's gen (header GEN) is in use, so the table needs no
 // clearing between cases.
 //
-// The new text (nOld >= 0) is first compared, eight bytes at a time, with the old text from the old line after the
+// The new text (nOld >= 0) is first compared, sixteen bytes at a time, with the old text from the old line after the
 // one its previous line matched: the texts are mostly the same, so most of its lines are taken from there in runs,
 // each line whose bytes are all equal (equal bytes from a line's start parse the same, so it is that old line
-// exactly; a bare old line only when it also ends the new text). The rest is scanned eight bytes at a time for the
-// escapes, hashing as it goes: a line's hash only depends on its bytes, since words are taken from its start and from
-// just after each escape.
+// exactly; a bare old line only when it also ends the new text). The rest is scanned sixteen bytes at a time for
+// backslashes (the escapes), and each line is hashed from its length and its first and last bytes (masked to the
+// line when it is short), so the hash only depends on the line's bytes; equal hashes are then compared in full.
 const K1 = 0x9e3779b97f4a7c15n;
-const K2 = 0x100000001b3n;
-const hashByte = (b) => set('h', ['*64', ['^64', 'h', ['ext', b]], ['c64', K2]]);
+const K2 = 0xc2b2ae3d27d4eb4fn;
 const cut = {
   name: 'cut', export: true, params: ['s', 'e', 'nOld'],
   locals: ['ls', 'le', 'lid', 'lbr', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
     'p', 'isBare', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'lstart', 'k', 'gen', 't', 'lim', 'q', 'delta',
-    'oldEnd'],
-  locals64: ['h', 'w', 'x'],
+    'oldEnd', 'mk'],
+  locals64: ['h', 'x'],
+  locals128: ['bsv'],
   result: true,
   body: [
     ...loadHdr([['ls', H.LS], ['le', H.LE], ['lid', H.ID], ['lbr', H.BR], ['tab', H.TAB], ['msk', H.MASK],
       ['ih', H.IH], ['ist', H.IST], ['iln', H.ILN], ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
       ['nl', H.NLINES], ['ni', H.NIDS], ['gen', H.GEN]]),
+    set('bsv', ['splat8', 0x5c]),
     set('pq', ['?', ['>', 'nOld', 0], 0, -1]),
     set('oldEnd', ['?', ['>', 'nOld', 0], ld('le', ['-', 'nOld', 1]), 0]),
     set('lstart', 's'),
     set('p', 's'),
-    set('h', ['c64', 0n]),
     set('isBare', 0),
     ['loop', [
       ['if', ['>=', 'nl', 'capl'], [['return', -1]]],
@@ -87,13 +87,13 @@ const cut = {
         ['if', ['<', ['-', 'oldEnd', 'os'], 'lim'], [set('lim', ['-', 'oldEnd', 'os'])]],
         set('i', 0),
         ['loop', [
-          ['if', ['>', ['+', 'i', 8], 'lim'], [
+          ['if', ['>', ['+', 'i', 16], 'lim'], [
             ['while', ['&&', ['<', 'i', 'lim'], ['==', ['load8', ['+', 'os', 'i']], ['load8', ['+', 'lstart', 'i']]]], [inc('i')]],
             ['break'],
           ]],
-          set('x', ['^64', ['load64', ['+', 'os', 'i']], ['load64', ['+', 'lstart', 'i']]]),
-          ['if', ['!=64', 'x', ['c64', 0n]], [set('i', ['+', 'i', ['>>>', ['wrap', ['ctz64', 'x']], 3]]), ['break']]],
-          inc('i', 8),
+          set('mk', ['bitmask8', ['eq8', ['v128load', ['+', 'os', 'i']], ['v128load', ['+', 'lstart', 'i']]]]),
+          ['if', ['!=', 'mk', 0xffff], [set('i', ['+', 'i', ['ctz', ['^', 'mk', 0xffff]]]), ['break']]],
+          inc('i', 16),
         ]],
         // Bytes [0, i) are equal: every old line wholly inside them is a new line.
         set('delta', ['-', 'lstart', 'os']),
@@ -116,18 +116,15 @@ const cut = {
           ['continue'],
         ]],
       ]],
-      // Scan for the next escape, hashing as we go.
+      // Scan for the next backslash, sixteen bytes at a time.
       ['loop', [
-        ['if', ['>', ['+', 'p', 8], 'e'], [['break']]],
-        set('w', ['load64', 'p']),
-        set('x', ['^64', 'w', ['c64', 0x5c5c5c5c5c5c5c5cn]]),
-        ['if', ['!=64', ['&64', ['&64', ['-64', 'x', ['c64', 0x0101010101010101n]], ['^64', 'x', ['c64', -1n]]], ['c64', 0x8080808080808080n]], ['c64', 0n]], [['break']]],
-        set('h', ['*64', ['^64', 'h', 'w'], ['c64', K1]]),
-        inc('p', 8),
-      ]],
-      ['while', ['&&', ['<', 'p', 'e'], ['!=', ['load8', 'p'], 0x5c]], [
-        hashByte(['load8', 'p']),
-        inc('p'),
+        ['if', ['>', ['+', 'p', 16], 'e'], [
+          ['while', ['&&', ['<', 'p', 'e'], ['!=', ['load8', 'p'], 0x5c]], [inc('p')]],
+          ['break'],
+        ]],
+        set('mk', ['bitmask8', ['eq8', ['v128load', 'p'], 'bsv']]),
+        ['if', ['!=', 'mk', 0], [set('p', ['+', 'p', ['ctz', 'mk']]), ['break']]],
+        inc('p', 16),
       ]],
       ['if', ['>=', 'p', 'e'], [
         ['if', ['>=', 'lstart', 'e'], [['break']]],
@@ -135,11 +132,8 @@ const cut = {
         set('isBare', 1),
       ], [
         set('c', ['load8', 'p', 1]),
-        hashByte(0x5c),
-        hashByte('c'),
         ['if', ['==', 'c', 0x75], [
           ['if', ['!', ['call', 'canonU', ['+', 'p', 2]]], [['return', 0]]],
-          ['for', [set('i', ['+', 'p', 2])], ['<', 'i', ['+', 'p', 6]], [inc('i')], [hashByte(['load8', 'i'])]],
           inc('p', 6),
           ['continue'],
         ]],
@@ -152,9 +146,21 @@ const cut = {
         inc('p', 2),
         set('k', 'p'),
       ]],
-      // The line [lstart, k) with hash h: its id.
+      // The line [lstart, k): its hash from its length and first and last bytes, then its id.
       set('len', ['-', 'k', 'lstart']),
-      set('hh', ['wrap', ['^64', 'h', ['>>>64', 'h', ['c64', 32n]]]]),
+      ['if', ['>=', 'len', 16], [
+        set('h', ['^64', ['*64', ['load64', 'lstart'], ['c64', K1]], ['load64', 'lstart', 8]]),
+        set('h', ['^64', ['*64', 'h', ['c64', K2]], ['load64', ['-', 'k', 16]]]),
+        set('h', ['^64', ['*64', 'h', ['c64', K1]], ['load64', ['-', 'k', 8]]]),
+      ], [
+        ['if', ['>=', 'len', 8], [
+          set('h', ['^64', ['*64', ['load64', 'lstart'], ['c64', K1]], ['load64', ['-', 'k', 8]]]),
+        ], [
+          set('h', ['&64', ['load64', 'lstart'], ['-64', ['<<64', ['c64', 1n], ['ext', ['<<', 'len', 3]]], ['c64', 1n]]]),
+        ]],
+      ]],
+      set('h', ['*64', 'h', ['c64', K2]]),
+      set('hh', ['wrap', ['^64', 'h', ['>>>64', 'h', ['c64', 29n]]]]),
       set('hh', ['*', ['^', 'hh', 'len'], 0x85ebca6b | 0]),
       set('hh', ['^', 'hh', ['>>>', 'hh', 15]]),
       set('slot', ['&', 'hh', 'msk']),
@@ -193,7 +199,6 @@ const cut = {
       inc('nl'),
       ['if', ['==', 'isBare', 1], [['break']]],
       set('lstart', 'k'),
-      set('h', ['c64', 0n]),
     ]],
     ['store', 0, 'nl', H.NLINES],
     ['store', 0, 'ni', H.NIDS],
