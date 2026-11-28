@@ -1044,6 +1044,7 @@ function mainWasm() {
   const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
   const PAGE = 65536;
   const CHUNK = 1 << 20;
+  const BEAM = 24;
   const align = (v) => (v + 7) & ~7;
   const fd = fs.openSync(inDir + '/cases.json', 'r');
   const size = fs.fstatSync(fd).size;
@@ -1105,7 +1106,7 @@ function mainWasm() {
     tabSize = 1 << 12;
     while (tabSize < 2 * capL) tabSize *= 2;
     let a = WORK;
-    const perLine = 4 + 4 + 3 + 10 + 3 + 3 + 4 + 8;
+    const perLine = 4 + 4 + 3 + 10 + 3 + 3 + 4 + 2 + 8;
     const top = a + 4 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536;
     if (top > mem.buffer.byteLength) mem.grow(Math.ceil((top - mem.buffer.byteLength) / PAGE));
     i32 = new Int32Array(mem.buffer, 0, 1024);
@@ -1124,6 +1125,7 @@ function mainWasm() {
     for (const s of [H.LO, H.HI, H.AT]) take(s, capL + 8);
     take(H.SEG, 3 * (capL + 4));
     take(H.CH, 4 * (capL + 4));
+    take(H.FS, 2 * capL + 8);
     take(H.TR, trCap);
   };
   layout(4096);
@@ -1189,8 +1191,16 @@ function mainWasm() {
       let D = -1;
       if (h0 >= 0) {
         const most = i32[H.NN >> 2] + i32[H.MM >> 2];
-        let U = h0 + (h0 >> 4) + 16;
-        if (U > most) U = most;
+        // U from the beam's script (an upper bound on D, most often D itself).
+        let U = -2;
+        while (U === -2) {
+          U = kernels.searchBeam(BEAM);
+          if (U === -2) {
+            trCap *= 2;
+            layout(capL);
+          }
+        }
+        if (U < 0 || U > most) U = most;
         for (;;) {
           D = kernels.search(U);
           if (D >= 0) break;

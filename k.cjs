@@ -8,7 +8,7 @@ const H = {
   LS: 16, LE: 20, ID: 24, BR: 28, TAB: 32, IH: 36, IST: 40, ILN: 44, ILI: 48, CAPL: 52, CAPI: 56,
   CA: 60, CB: 64, PB: 68, XA: 72, RA: 76, XB: 80, RB: 84, SPI: 88, SMI: 92, SPJ: 96, SMJ: 100, F1: 104, F2: 108,
   LO: 112, HI: 116, AT: 120, TR: 124, TRCAP: 128, SEG: 136, CH: 144,
-  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180,
+  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180, FS: 184,
 };
 
 const BIG = 0x3fffffff;
@@ -297,16 +297,21 @@ const prep = {
 
 // ---------------------------------------------------------------- search with bound U
 // Returns the step reaching (nn, mm), -1 when the pruned search dies out, -2 when the trace is full.
-const search = {
-  name: 'search', export: true, params: ['U'],
+//
+// The beam variant (searchBeam(W)) is only a heuristic for U: each step keeps the points whose d + h is within W of
+// the step's least, so it never dies out, and the step at which it reaches the end is the length of a real script,
+// an upper bound on D for the exact search to use.
+const makeSearch = (beam) => ({
+  name: beam ? 'searchBeam' : 'search', export: true, params: [beam ? 'W' : 'U'],
   locals: ['lid', 'a0', 'b0', 'n', 'm', 'lo', 'hi', 'stp', 'tr', 'cap', 'xa', 'ra', 'xb', 'rb', 'spi', 'smi', 'spj',
     'smj', 'x', 'top', 'd', 'pLo', 'pHi', 'pAt', 'kLo', 'kHi', 'width', 'base', 'first', 'last', 'slack', 'k', 'idx',
-    'xDel', 'xIns', 'v', 'xx', 'yy', 'u', 'h', 'h2', 'skip', 'pa', 'pb'],
+    'xDel', 'xIns', 'v', 'xx', 'yy', 'u', 'h', 'h2', 'skip', 'pa', 'pb', 'fs', 'fmin', 'U', 'W'].filter((x) => x !== (beam ? 'W' : 'U')),
   result: true,
   body: [
     ...loadHdr([['lid', H.ID], ['a0', H.A0], ['b0', H.B0], ['n', H.NN], ['m', H.MM], ['lo', H.LO], ['hi', H.HI],
       ['stp', H.AT], ['tr', H.TR], ['cap', H.TRCAP], ['xa', H.XA], ['ra', H.RA], ['xb', H.XB], ['rb', H.RB],
-      ['spi', H.SPI], ['smi', H.SMI], ['spj', H.SPJ], ['smj', H.SMJ]]),
+      ['spi', H.SPI], ['smi', H.SMI], ['spj', H.SPJ], ['smj', H.SMJ], ['fs', H.FS]]),
+    ...(beam ? [set('U', ['+', 'n', 'm'])] : []),
     set('pa', at('lid', 'a0')),
     set('pb', at('lid', 'b0')),
     set('x', 0),
@@ -329,6 +334,7 @@ const search = {
       set('first', 0x7fffffff),
       set('last', -0x7fffffff),
       set('slack', ['-', 'U', 'd']),
+      set('fmin', 0x7fffffff),
       ['for', [set('k', 'kLo'), set('idx', 'base')], ['<=', 'k', 'kHi'], [inc('k', 2), inc('idx')], [
         set('xDel', -1),
         ['if', ['&&', ['>=', ['-', 'k', 1], 'pLo'], ['<=', ['-', 'k', 1], 'pHi']], [
@@ -353,11 +359,27 @@ const search = {
         set('h2', ['+', ld('smi', 'xx'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
         set('h2', ['-', ld('spj', 'yy'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
         set('h2', ['+', ld('smj', 'yy'), 'u']), ['if', ['>', 'h2', 'h'], [set('h', 'h2')]],
-        ['if', ['>', ['-', ['-', 'h', ld('xa', 'xx')], ld('xb', 'yy')], 'slack'], [st('tr', 'idx', -1), ['continue']]],
-        st('tr', 'idx', 'xx'),
-        ['if', ['<', 'k', 'first'], [set('first', 'k')]],
-        set('last', 'k'),
+        set('h', ['-', ['-', 'h', ld('xa', 'xx')], ld('xb', 'yy')]),
+        ...(beam ? [
+          st('tr', 'idx', 'xx'),
+          st('fs', ['-', 'idx', 'base'], 'h'),
+          ['if', ['<', 'h', 'fmin'], [set('fmin', 'h')]],
+        ] : [
+          ['if', ['>', 'h', 'slack'], [st('tr', 'idx', -1), ['continue']]],
+          st('tr', 'idx', 'xx'),
+          ['if', ['<', 'k', 'first'], [set('first', 'k')]],
+          set('last', 'k'),
+        ]),
       ]],
+      // The beam: keep what lies within W of the step's least bound (that one always stays).
+      ...(beam ? [
+        ['for', [set('k', 'kLo'), set('idx', 'base')], ['<=', 'k', 'kHi'], [inc('k', 2), inc('idx')], [
+          ['if', ['<', ld('tr', 'idx'), 0], [['continue']]],
+          ['if', ['>', ld('fs', ['-', 'idx', 'base']), ['+', 'fmin', 'W']], [st('tr', 'idx', -1), ['continue']]],
+          ['if', ['<', 'k', 'first'], [set('first', 'k')]],
+          set('last', 'k'),
+        ]],
+      ] : []),
       ['if', ['<', 'last', 'first'], [st('lo', 'd', 1), st('hi', 'd', 0), st('stp', 'd', 'base'), ['return', -1]]],
       set('skip', ['>>', ['-', 'first', 'kLo'], 1]),
       ['if', ['>', 'skip', 0], [
@@ -368,7 +390,9 @@ const search = {
     ]],
     ['return', -1],
   ],
-};
+});
+const search = makeSearch(false);
+const searchBeam = makeSearch(true);
 
 // ---------------------------------------------------------------- backtrack: kept segments in order at SEG
 const valueAt = {
@@ -571,6 +595,6 @@ const patch = {
   ],
 };
 
-const FUNCS = [hexval, canonU, cut, prep, search, valueAt, back, putInt, putLine, patch];
+const FUNCS = [hexval, canonU, cut, prep, search, searchBeam, valueAt, back, putInt, putLine, patch];
 
 module.exports = { H, FUNCS };
