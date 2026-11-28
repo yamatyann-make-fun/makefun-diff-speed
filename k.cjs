@@ -322,36 +322,37 @@ const prep = {
       ['if', ['<', 'p1', ld('spj', 'j')], [st('spj', 'j', 'p1')]],
       ['if', ['<', 'p2', ld('smj', 'j')], [st('smj', 'j', 'p2')]],
     ]],
-    ['for', [set('i', ['-', 'nn', 1])], ['>=', 'i', 0], [set('i', ['-', 'i', 1])], [
-      ['if', ['<', ld('spi', ['+', 'i', 1]), ld('spi', 'i')], [st('spi', 'i', ld('spi', ['+', 'i', 1]))]],
-      ['if', ['<', ld('smi', ['+', 'i', 1]), ld('smi', 'i')], [st('smi', 'i', ld('smi', ['+', 'i', 1]))]],
-    ]],
-    ['for', [set('j', ['-', 'mm', 1])], ['>=', 'j', 0], [set('j', ['-', 'j', 1])], [
-      ['if', ['<', ld('spj', ['+', 'j', 1]), ld('spj', 'j')], [st('spj', 'j', ld('spj', ['+', 'j', 1]))]],
-      ['if', ['<', ld('smj', ['+', 'j', 1]), ld('smj', 'j')], [st('smj', 'j', ld('smj', ['+', 'j', 1]))]],
-    ]],
-    // h(0, 0).
-    set('u', ['-', ['-', 0, ld('xa', 0)], ['-', 0, ld('xb', 0)]]),
-    set('q', ['-', ld('spi', 0), 'u']),
-    set('x', ['+', ld('smi', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
-    set('x', ['-', ld('spj', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
-    set('x', ['+', ld('smj', 0), 'u']), ['if', ['>', 'x', 'q'], [set('q', 'x')]],
-    set('q', ['-', ['-', 'q', ld('xa', 0)], ld('xb', 0)]),
-    // For the search, the bound's terms are folded in place into per-x and per-y parts (rx = x - XA[x] repeated old
-    // lines before x, ry likewise): h(x, y) = max(SPI'[x] + XB'[y], SMI'[x] - y, SPJ'[y] - x, SMJ'[y] + XA'[x]) with
-    // SPI' = SPI - x, SMI' = SMI + x - 2 XA, XA' = x - 2 XA, XB' = y - 2 XB, SPJ' = SPJ + y - 2 XB, SMJ' = SMJ - y.
-    ['for', [set('i', 0)], ['<=', 'i', 'nn'], [inc('i')], [
-      st('spi', 'i', ['-', ld('spi', 'i'), 'i']),
+    // Suffix minima, and the bound's terms folded in place into per-x and per-y parts for the search (rx = x - XA[x]
+    // repeated old lines before x, ry likewise): h(x, y) = max(SPI'[x] + XB'[y], SMI'[x] - y, SPJ'[y] - x,
+    // SMJ'[y] + XA'[x]) with SPI' = SPI - x, SMI' = SMI + x - 2 XA, XA' = x - 2 XA, XB' = y - 2 XB,
+    // SPJ' = SPJ + y - 2 XB, SMJ' = SMJ - y. h(0, 0) is taken from the plain minima at 0.
+    set('a', BIG),
+    set('b', BIG),
+    ['for', [set('i', 'nn')], ['>=', 'i', 0], [set('i', ['-', 'i', 1])], [
+      set('x', ld('spi', 'i')), ['if', ['<', 'x', 'a'], [set('a', 'x')]],
+      set('x', ld('smi', 'i')), ['if', ['<', 'x', 'b'], [set('b', 'x')]],
+      st('spi', 'i', ['-', 'a', 'i']),
       set('x', ['-', 'i', ['<<', ld('xa', 'i'), 1]]),
-      st('smi', 'i', ['+', ld('smi', 'i'), 'x']),
+      st('smi', 'i', ['+', 'b', 'x']),
       st('xa', 'i', 'x'),
     ]],
-    ['for', [set('j', 0)], ['<=', 'j', 'mm'], [inc('j')], [
+    set('p1', 'a'),
+    set('p2', 'b'),
+    set('a', BIG),
+    set('b', BIG),
+    ['for', [set('j', 'mm')], ['>=', 'j', 0], [set('j', ['-', 'j', 1])], [
+      set('x', ld('spj', 'j')), ['if', ['<', 'x', 'a'], [set('a', 'x')]],
+      set('x', ld('smj', 'j')), ['if', ['<', 'x', 'b'], [set('b', 'x')]],
       set('x', ['-', 'j', ['<<', ld('xb', 'j'), 1]]),
-      st('spj', 'j', ['+', ld('spj', 'j'), 'x']),
-      st('smj', 'j', ['-', ld('smj', 'j'), 'j']),
+      st('spj', 'j', ['+', 'a', 'x']),
+      st('smj', 'j', ['-', 'b', 'j']),
       st('xb', 'j', 'x'),
     ]],
+    // h(0, 0) = max(SPI[0], SMI[0], SPJ[0], SMJ[0]) less X(0) = 0 (u = 0 at the start).
+    set('q', 'p1'),
+    ['if', ['>', 'p2', 'q'], [set('q', 'p2')]],
+    ['if', ['>', 'a', 'q'], [set('q', 'a')]],
+    ['if', ['>', 'b', 'q'], [set('q', 'b')]],
     ['return', 'q'],
   ],
 };
