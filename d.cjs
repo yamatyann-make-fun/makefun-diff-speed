@@ -1021,4 +1021,160 @@ function main() {
   fs.writeFileSync(outDir + '/answers.json', out.subarray(0, op));
 }
 
-module.exports = { diffPatchString, keptSegments, planPatch, main };
+// ------------------------------------------------------------------------------------------------ WebAssembly mode
+//
+// The same steps as the raw-bytes mode, run by the kernels of k.cjs compiled by w.cjs: the input is read straight
+// into the module's memory, the JSON is walked here, and each case's patch is written by the kernels into the output
+// region, which is then written out as it stands. A case with a non-canonical escape takes the string mode.
+
+function mainWasm() {
+  const fs = require('node:fs');
+  const { compile } = require('./w.cjs');
+  const { H, FUNCS } = require('./k.cjs');
+  const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+  const PAGE = 65536;
+  const IN = 4096;
+  const fd = fs.openSync(inDir + '/cases.json', 'r');
+  const size = fs.fstatSync(fd).size;
+  const mem = new WebAssembly.Memory({ initial: Math.ceil((IN + size + 16) / PAGE) });
+  {
+    const into = new Uint8Array(mem.buffer, IN, size);
+    let got = 0;
+    while (got < size) {
+      const r = fs.readSync(fd, into, got, size - got, got);
+      if (r <= 0) throw new Error('short read');
+      got += r;
+    }
+    fs.closeSync(fd);
+  }
+  const kernels = new WebAssembly.Instance(new WebAssembly.Module(compile(FUNCS, 1)), { e: { m: mem } }).exports;
+  buf = Buffer.from(mem.buffer, 0, IN + size);
+
+  // The cases: where each one's input object and its two strings are.
+  const cases = [];
+  let p = skipWs(IN);
+  if (buf[p] !== 0x5b) throw new Error('array expected');
+  p = skipWs(p + 1);
+  let maxBytes = 0;
+  while (p < IN + size && buf[p] !== 0x5d) {
+    p = walkObject(p, (key, v) => {
+      if (key !== 'input') return -1;
+      const c = { p: v, after: 0, os: -1, oe: -1, ns: -1, ne: -1 };
+      c.after = walkObject(v, (k2, v2) => {
+        if ((k2 !== 'old' && k2 !== 'new') || buf[v2] !== QUOTE) return -1;
+        const e = stringEnd(v2 + 1);
+        if (k2 === 'old') {
+          c.os = v2 + 1;
+          c.oe = e;
+        } else {
+          c.ns = v2 + 1;
+          c.ne = e;
+        }
+        return e + 1;
+      });
+      cases.push(c);
+      if (c.oe - c.os + c.ne - c.ns > maxBytes) maxBytes = c.oe - c.os + c.ne - c.ns;
+      return c.after;
+    });
+    p = skipWs(p);
+    if (buf[p] === 0x2c) p = skipWs(p + 1);
+  }
+
+  // The output region after the input, then the work arrays.
+  const align = (v) => (v + 7) & ~7;
+  const OUT = align(IN + size + 8);
+  const outCap = 4 * size + 65536;
+  const WORK = align(OUT + outCap);
+  let capL = 0;
+  let trCap = 1 << 22;
+  let tabSize = 0;
+  let i32 = null;
+  const layout = (lines) => {
+    capL = lines;
+    tabSize = 1 << 12;
+    while (tabSize < 2 * capL) tabSize *= 2;
+    let a = WORK;
+    const take = (slot, count) => {
+      i32[slot >> 2] = a;
+      a = align(a + 4 * count);
+    };
+    const need = (top) => {
+      if (top > mem.buffer.byteLength) mem.grow(Math.ceil((top - mem.buffer.byteLength) / PAGE));
+      buf = Buffer.from(mem.buffer);
+      i32 = new Int32Array(mem.buffer, 0, 1024);
+    };
+    // Room first (the arrays below), then the bases.
+    const perLine = 4 + 4 + 3 + 8 + 2 + 3 + 4 + 3 + 16;
+    need(WORK + 8 * tabSize + 4 * perLine * (capL + 8) + 4 * trCap + 65536);
+    i32[H.MASK >> 2] = tabSize - 1;
+    i32[H.CAPL >> 2] = capL;
+    i32[H.CAPI >> 2] = capL;
+    i32[H.TRCAP >> 2] = trCap;
+    take(H.TAB, tabSize);
+    for (const s of [H.LS, H.LE, H.ID, H.BR, H.IH, H.IST, H.ILN, H.ILI, H.CA, H.CB, H.PB]) take(s, capL + 2);
+    for (const s of [H.XA, H.RA, H.XB, H.RB, H.SPI, H.SMI, H.SPJ, H.SMJ, H.F1, H.F2]) take(s, capL + 4);
+    for (const s of [H.LO, H.HI, H.AT]) take(s, capL + 8);
+    take(H.SEG, 3 * (capL + 4));
+    take(H.CH, 4 * (capL + 4));
+    take(H.TR, trCap);
+  };
+  layout((maxBytes >> 4) + 4096);
+
+  let op = OUT;
+  buf[op++] = 0x5b;
+  for (let ci = 0; ci < cases.length; ci++) {
+    const c = cases[ci];
+    if (ci > 0) buf[op++] = 0x2c;
+    let ok = c.os >= 0 && c.ns >= 0;
+    while (ok) {
+      // Fresh line ids for this case: nothing carries over from the case before.
+      buf.fill(0, i32[H.TAB >> 2], i32[H.TAB >> 2] + 4 * tabSize);
+      i32[H.NLINES >> 2] = 0;
+      i32[H.NIDS >> 2] = 0;
+      let r = kernels.cut(c.os, c.oe, -1);
+      const n = i32[H.NLINES >> 2];
+      if (r === 1) r = kernels.cut(c.ns, c.ne, n);
+      if (r === -1) {
+        // More lines than the guess: room for the most there can be, and again.
+        layout(((c.oe - c.os + c.ne - c.ns) >> 1) + 8);
+        continue;
+      }
+      if (r === 0) {
+        ok = false;
+        break;
+      }
+      const m = i32[H.NLINES >> 2] - n;
+      const h0 = kernels.prep(n, m);
+      let D = -1;
+      if (h0 >= 0) {
+        const most = i32[H.NN >> 2] + i32[H.MM >> 2];
+        let U = h0 + (h0 >> 4) + 16;
+        if (U > most) U = most;
+        for (;;) {
+          D = kernels.search(U);
+          if (D >= 0) break;
+          if (D === -2) {
+            trCap *= 2;
+            layout(capL);
+            continue;
+          }
+          if (U >= most) throw new Error('makefun-diff-speed: the search found no script');
+          U = U + (U >> 3) + 16;
+          if (U > most) U = most;
+        }
+      }
+      const nseg = kernels.back(D);
+      op = kernels.patch(n, m, nseg, op);
+      break;
+    }
+    if (!ok) {
+      const answer = JSON.stringify(diffPatchString(JSON.parse(buf.toString('utf8', c.p, c.after))));
+      op += buf.write(answer, op);
+    }
+  }
+  buf[op++] = 0x5d;
+  fs.writeFileSync(outDir + '/answers.json', buf.subarray(OUT, op));
+}
+
+module.exports = { diffPatchString, keptSegments, planPatch, main, mainWasm };
