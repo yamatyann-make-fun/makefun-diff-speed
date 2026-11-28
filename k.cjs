@@ -8,7 +8,7 @@ const H = {
   LS: 16, LE: 20, ID: 24, BR: 28, TAB: 32, IH: 36, IST: 40, ILN: 44, ILI: 48, CAPL: 52, CAPI: 56,
   CA: 60, CB: 64, PB: 68, XA: 72, RA: 76, XB: 80, RB: 84, SPI: 88, SMI: 92, SPJ: 96, SMJ: 100, F1: 104, F2: 108,
   LO: 112, HI: 116, AT: 120, TR: 124, TRCAP: 128, SEG: 136, CH: 144,
-  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180, FS: 184,
+  PREF: 156, SUF: 160, A0: 164, B0: 168, NN: 172, MM: 176, OUT: 180, FS: 184, GEN: 188,
 };
 
 const BIG = 0x3fffffff;
@@ -48,16 +48,18 @@ const canonU = {
 };
 
 // ---------------------------------------------------------------- cut: lines of buf[s, e) (nOld >= 0: the new text)
-// Returns 1, 0 for a non-canonical escape, -1 when the line or id capacity is reached.
+// Returns 1, 0 for a non-canonical escape, -1 when the line or id capacity is reached. A table slot holds
+// (gen << 21) | (id + 1), and only a slot stamped with this case's gen (header GEN) is in use, so the table needs no
+// clearing between cases.
 const cut = {
   name: 'cut', export: true, params: ['s', 'e', 'nOld'],
   locals: ['ls', 'le', 'lid', 'lbr', 'tab', 'msk', 'ih', 'ist', 'iln', 'ili', 'capl', 'capi', 'nl', 'ni', 'pq',
-    'p', 'h', 'isBare', 'w', 't', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'ob', 'lstart', 'k'],
+    'p', 'h', 'isBare', 'w', 't', 'c', 'len', 'hh', 'slot', 'id', 'o', 'i', 'os', 'ob', 'lstart', 'k', 'gen'],
   result: true,
   body: [
     ...loadHdr([['ls', H.LS], ['le', H.LE], ['lid', H.ID], ['lbr', H.BR], ['tab', H.TAB], ['msk', H.MASK],
       ['ih', H.IH], ['ist', H.IST], ['iln', H.ILN], ['ili', H.ILI], ['capl', H.CAPL], ['capi', H.CAPI],
-      ['nl', H.NLINES], ['ni', H.NIDS]]),
+      ['nl', H.NLINES], ['ni', H.NIDS], ['gen', H.GEN]]),
     set('pq', ['?', ['>', 'nOld', 0], 0, -1]),
     set('lstart', 's'),
     set('p', 's'),
@@ -135,8 +137,8 @@ const cut = {
       set('id', -1),
       ['loop', [
         set('t', ld('tab', 'slot')),
-        ['if', ['==', 't', 0], [['break']]],
-        set('c', ['-', 't', 1]),
+        ['if', ['!=', ['>>>', 't', 21], 'gen'], [['break']]],
+        set('c', ['-', ['&', 't', 0x1fffff], 1]),
         ['if', ['&&', ['==', ld('ih', 'c'), 'hh'], ['==', ld('iln', 'c'), 'len']], [
           set('o', ld('ist', 'c')),
           set('i', 0),
@@ -156,7 +158,7 @@ const cut = {
         st('ist', 'id', 'lstart'),
         st('iln', 'id', 'len'),
         st('ili', 'id', ['?', ['<', 'nOld', 0], 'nl', -1]),
-        st('tab', 'slot', ['+', 'id', 1]),
+        st('tab', 'slot', ['|', ['<<', 'gen', 21], ['+', 'id', 1]]),
       ], [
         ['if', ['&&', ['>=', 'pq', 0], ['>=', ld('ili', 'id'), 0]], [set('pq', ['+', ld('ili', 'id'), 1])]],
       ]],

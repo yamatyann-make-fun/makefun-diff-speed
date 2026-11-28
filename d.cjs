@@ -1101,8 +1101,9 @@ function mainWasm() {
   let capL = 0;
   let trCap = 1 << 21;
   let tabSize = 0;
+  let gen = 0; // the stamp of the hash table's slots in use (see cut in k.cjs)
   const layout = (lines) => {
-    capL = lines;
+    capL = Math.min(lines, (1 << 21) - 16);
     tabSize = 1 << 12;
     while (tabSize < 2 * capL) tabSize *= 2;
     let a = WORK;
@@ -1120,6 +1121,8 @@ function mainWasm() {
     i32[H.CAPI >> 2] = capL;
     i32[H.TRCAP >> 2] = trCap;
     take(H.TAB, tabSize);
+    new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
+    gen = 0;
     for (const s of [H.LS, H.LE, H.ID, H.BR, H.IH, H.IST, H.ILN, H.ILI, H.CA, H.CB, H.PB]) take(s, capL + 2);
     for (const s of [H.XA, H.RA, H.XB, H.RB, H.SPI, H.SMI, H.SPJ, H.SMJ, H.F1, H.F2]) take(s, capL + 4);
     for (const s of [H.LO, H.HI, H.AT]) take(s, capL + 8);
@@ -1171,14 +1174,22 @@ function mainWasm() {
     let guess = ((c.oe - c.os + c.ne - c.ns) / 24 + 1024) | 0;
     while (ok) {
       if (guess > capL) layout(guess);
-      // Fresh line ids for this case: nothing carries over from the case before.
-      new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
+      // Fresh line ids for this case: nothing carries over from the case before (a new stamp empties the table).
+      if (++gen === 2048) {
+        new Int32Array(mem.buffer, i32[H.TAB >> 2], tabSize).fill(0);
+        gen = 1;
+      }
+      i32[H.GEN >> 2] = gen;
       i32[H.NLINES >> 2] = 0;
       i32[H.NIDS >> 2] = 0;
       let rc = kernels.cut(c.os, c.oe, -1);
       const n = i32[H.NLINES >> 2];
       if (rc === 1) rc = kernels.cut(c.ns, c.ne, n);
       if (rc === -1) {
+        if (capL >= (1 << 21) - 16) {
+          ok = false; // more lines than the table's stamps can number: the string mode takes it
+          break;
+        }
         guess = Math.min(2 * capL, ((c.oe - c.os + c.ne - c.ns) >> 1) + 8);
         continue;
       }
