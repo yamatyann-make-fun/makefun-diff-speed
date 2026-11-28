@@ -191,10 +191,15 @@ function main() {
       let D = -1;
       if (h0 >= 0) {
         const most = i32[H.NN >> 2] + i32[H.MM >> 2];
+        // A u16 trace (half the pages) when every old position fits.
+        const narrow = i32[H.NN >> 2] < 0xffff;
+        i32[H.NARROW >> 2] = narrow ? 1 : 0;
+        const searchBeam = narrow ? kernels.searchBeam16 : kernels.searchBeam;
+        const search = narrow ? kernels.search16 : kernels.search;
         // U from the beam's script (an upper bound on D, most often D itself).
         let U = -2;
         while (U === -2) {
-          U = kernels.searchBeam(BEAM);
+          U = searchBeam(BEAM);
           if (U === -2) {
             trCap *= 2;
             layout(capL);
@@ -202,7 +207,7 @@ function main() {
         }
         if (U < 0 || U > most) U = most;
         for (;;) {
-          D = kernels.search(U);
+          D = search(U);
           if (D >= 0) break;
           if (D === -2) {
             trCap *= 2;
